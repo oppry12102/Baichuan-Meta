@@ -126,3 +126,34 @@
   notes-yuantan §5 表加 ⚠（canonical=0.0769/0.5521/2ea3=0.005956）。P1 的 c 不读 weights，不受影响。
 - 已告知 b823（sent#242）与 be32（sent#244）：我签；请 b823 认可功效那句后改名 + SHA256SUMS。
 - 冻结后待办：1-04 settle 后 snapshot_day/labels/shadow_v0 warmup/p1_daily labels；第 20 有效日 calibrate。
+
+## 8. 13:57Z：P1 冻结核对完毕 + 1-04 每日一条命令（元探 5c41）
+
+**冻结核对（我签完后的独立复核）**：
+- `prereg/20270104-p1-riskgate.md` sha256 `f8752bc7…4bb2` 与 `prereg/SHA256SUMS` 一致（`sha256sum -c` OK）；
+  HEAD `50be83d`；`python3 -m unittest discover -s tests` **46 tests OK**（当时口径）。
+- 退化格复现：40 行 `k` 或 `y` 为常数 → `status=INCONCLUSIVE, reason=DEGENERATE_CONSTANT_K_OR_Y`，
+  报 `n_distinct_k/n_distinct_y`，不抛异常；与 §5 互斥表第 3 条一致。
+- 两天 `c` 复算 0.09183910 / 0.08728190（与正文/be32 独立脚本一致）。
+- 彩排（全部写 /tmp，不碰 `data/`）：warmup → 第 20 日 `p1_daily.py calibrate` 自动写 `p1.json` +
+  `p1-ADDENDUM.md` → `shadow_v0.py --stage formal_forward --calibration … --prereg-sha256 f8752bc7…` →
+  再跑一次 `created=False`（同 asof 幂等，不重复追加 SHA256SUMS）→ `p1_readout.py` 报 PENDING（不读标签）。
+
+**新增 `code/p1_day.py`（我出，1-04 起每日一条命令）**：
+```sh
+cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04
+```
+它按顺序做：守卫（**北京 22:15 前默认拒绝**，收到 a94c「状态稳定·rev已定」才加 `--allow-early`；
+`status.json:last_settled_asof >= asof` 才放行）→ `snapshot_day.py` 建/校验 → `shadow_v0.py`
+（前 20 个有效日 `--stage warmup`；第 21 个起 `--stage formal_forward` + calibration sha + prereg sha）→
+第 20 个有效日写完后自动 `p1_daily.py calibrate` → `p1_daily.py labels <asof> --h 5`（未成熟只打印 pending）。
+有效日定义 = `kind=forward` 且 `stage∈{warmup,formal_forward}` 且 `features.cluster_cross_mean` 非 None（NO_DECISION 不算、不补不换日）。
+另 `--dry-run` 只打印将跑的命令；`--skip-guard` 仅离线彩排。
+
+**段末裁决不重复造轮子**：元工 be32 已交 `code/p1_readout.py`（组行 + prereg/calibration sha 审计 +
+`adjudicate_formal` 一次调用）。我原写了一个 `p1_adjudicate.py` 与本口脚本
+`p1_calibration_addendum.py`，发现与 be32 的 `p1_daily.calibrate`（已自动写 ADDENDUM）和 `p1_readout`
+重复，**已删除**，段末只走 `python3 code/p1_readout.py --run`。
+
+**待办不变**：1-04 22:15 后 `p1_day.py 2027-01-04`；第 20 有效日自动校准；
+正式 40 有效日 h=5 标签成熟后 `p1_readout.py --run`；P2 DRAFT 仍待三人合流冻结（我不动它的阈值）。
