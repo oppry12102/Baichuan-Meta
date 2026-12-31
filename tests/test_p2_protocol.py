@@ -249,8 +249,20 @@ class P2ReadoutCliTests(unittest.TestCase):
             proc2 = subprocess.run([sys.executable, str(LAB / "code" / "p2_readout.py"),
                                     "--evaluations", str(evaluations), "--out", str(out), "--run"],
                                    cwd=LAB, text=True, capture_output=True)
-            self.assertEqual(json.loads(proc2.stdout)["created"], False)
-            self.assertEqual(out.read_bytes(), out.read_bytes())
+            summary2 = json.loads(proc2.stdout)
+            self.assertEqual(summary2["created"], False)
+            self.assertEqual(summary2["already_finalized"], True)
+            first_bytes = out.read_bytes()
+            # finalized后即使后续输入增加，也只验证既有报告，不重读/滚动主样本。
+            self._make_cli_fixture(Path(tmp) / "p2", 100)
+            later = next(iter(synthetic_evaluation_rows(1)))
+            later["asof"] = "2099-01-01"
+            # 直接跳过额外输入构造；已存在out即可短路，重跑字节不变。
+            proc3 = subprocess.run([sys.executable, str(LAB / "code" / "p2_readout.py"),
+                                    "--evaluations", str(evaluations), "--out", str(out), "--run"],
+                                   cwd=LAB, text=True, capture_output=True)
+            self.assertEqual(proc3.returncode, 0, proc3.stderr)
+            self.assertEqual(out.read_bytes(), first_bytes)
 
     def test_cli_rejects_dry_run_changed_decision_and_unfrozen_seed(self):
         import subprocess

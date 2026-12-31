@@ -46,6 +46,17 @@ def main():
     # 参数闸门在读取收益之前：非冻结B/seed连--run状态也不允许冒充正式主读。
     if args.run and (args.replicates != 2000 or args.seed != 20270104):
         raise SystemExit("主读 B/seed 已预设为 2000/20270104；合成测试可改函数参数，正式 CLI 不可调")
+    if args.run and args.out.exists():
+        # 读出头与P1相同：默认先PENDING，READY时一次性--run。重跑不再计算收益，
+        # 只验证既有文件可解析，避免created_at之外的实现变化造成伪“幂等”或意外改数。
+        old = json.loads(args.out.read_text())
+        if old.get("schema") != "p2-first-readout-v1" or old.get("decision") != "REPORT_ONLY_NO_PASS_FAIL":
+            raise SystemExit(f"既有主读文件schema/decision异常，须P0审计：{args.out}")
+        print(json.dumps({"status": old.get("status"), "decision": old.get("decision"),
+                          "n": old.get("n"), "asof_first": old.get("asof_first"),
+                          "asof_last": old.get("asof_last"), "created": False,
+                          "already_finalized": True, "out": str(args.out)}, ensure_ascii=False))
+        return
     result = first_readout(rows, replicates=args.replicates, seed=args.seed, run=args.run)
     if result["status"] != "READY":
         print(json.dumps(result, ensure_ascii=False))
