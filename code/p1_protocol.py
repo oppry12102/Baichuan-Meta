@@ -170,6 +170,25 @@ def adjudicate_formal(rows: Sequence[Mapping], *, horizon: int = 5,
         raise ValueError("k/y 含非有限值")
     if any(row["label_asof"] <= row["asof"] for row in ordered):
         raise ValueError("label_asof 必须晚于 decision asof")
+    # 退化格（冻结前补，2026-12-31T13:44Z b823）：正式段 k 或 y 为常数 → Spearman 未定义。
+    # 例：校准后正式段 c 全落在 [c_lo,c_hi] 外 → k 被 clip 成全 0 或全 1（不是不可能）。
+    # 按 §5 互斥穷尽表第 3 条落 INCONCLUSIVE：不崩溃、不判通过、不判负、不重算、不调参。
+    if len(set(k)) < 2 or len(set(y)) < 2:
+        delta, n_low, n_high = low_k_mean_difference(k, y, LOW_K_THRESHOLD)
+        return {
+            "schema": "p1-formal-adjudication-v0", "status": "INCONCLUSIVE",
+            "reason": "DEGENERATE_CONSTANT_K_OR_Y",
+            "n": len(ordered), "asof_first": asofs[0], "asof_last": asofs[-1],
+            "horizon": horizon, "seed": seed,
+            "n_distinct_k": len(set(k)), "n_distinct_y": len(set(y)),
+            "M2": {"low_k_threshold_frozen": LOW_K_THRESHOLD,
+                   "delta_low_minus_high": delta, "n_low": n_low, "n_high": n_high,
+                   "p_lower_null": None, "null_method": None},
+            "decision_rule": "NEGATIVE_STOP priority; then PASS; all remaining INCONCLUSIVE",
+            "note": "k 或 y 在正式段为常数，Spearman 未定义 → M1 不可算；"
+                    "按 §5 互斥表第 3 条落 INCONCLUSIVE（不判通过、不判负、不重跑）",
+            "scope": "预测/排序证据；不是降回撤、收益不损或成本后可上线的证明",
+        }
 
     # 零分布：穷举全部 n 个循环平移（精确枚举）。块边界 8 起点版本 p 下限≈0.126，
     # 使 p<=0.05 永久不可达（code/p1_null_audit.py）。

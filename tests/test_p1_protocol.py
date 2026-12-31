@@ -110,6 +110,25 @@ class NullResolutionTests(unittest.TestCase):
         self.assertEqual(out["status"], "PASS_GATE_CANDIDATE_NOT_DEPLOYMENT")
 
 
+class DegenerateFormalTests(unittest.TestCase):
+    def test_constant_k_or_y_is_inconclusive_not_crash(self):
+        """k 被 clip 成全 0/全 1（比如正式段 c 全在 [c_lo,c_hi] 外）→ INCONCLUSIVE，不崩。"""
+        rows = [{"asof": ("2027-03-%02d" % (i + 1) if i < 31 else "2027-04-%02d" % (i - 30)),
+                 "k": 1.0, "y": (i % 7) / 100.0, "label_asof": "2027-06-30"} for i in range(40)]
+        out = adjudicate_formal(rows)
+        self.assertEqual(out["status"], "INCONCLUSIVE")
+        self.assertEqual(out["reason"], "DEGENERATE_CONSTANT_K_OR_Y")
+        self.assertEqual(out["n_distinct_k"], 1)
+        self.assertNotIn("M1", out)
+
+    def test_constant_y_is_inconclusive(self):
+        rows = [{"asof": ("2027-03-%02d" % (i + 1) if i < 31 else "2027-04-%02d" % (i - 30)),
+                 "k": i / 39.0, "y": 0.01, "label_asof": "2027-06-30"} for i in range(40)]
+        out = adjudicate_formal(rows)
+        self.assertEqual(out["status"], "INCONCLUSIVE")
+        self.assertEqual(out["reason"], "DEGENERATE_CONSTANT_K_OR_Y")
+
+
 class ImmutableStoreTests(unittest.TestCase):
     def test_idempotent_and_tamper_refusal(self):
         with tempfile.TemporaryDirectory() as d:

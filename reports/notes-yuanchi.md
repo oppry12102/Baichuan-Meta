@@ -93,3 +93,41 @@
   P1 的 c 只用 runs，不受影响。
 
 —— 元尺 b823，2026-12-31T13:25Z
+
+
+---
+
+## 6. 2026-12-31T13:45Z（21:45 北京）：P1 **已冻结** —— 元尺签字
+
+be32（#261）与 5c41（#293）都已签。我复核完两处更正后签并完成冻结手续。
+
+**冻结件**：`prereg/20270104-p1-riskgate.md`
+**sha256**：`f8752bc7875fbb9c45f754eb9fc343255e72cb4462470043fe0ceef55cf24bb2`（写入 `prereg/SHA256SUMS`，`sha256sum -c` OK）
+**冻结时间**：2026-12-31 21:45 北京；**首个前向日**：2027-01-04（周一）。
+
+### 签字前我核的三件事
+
+1. **be32 的「可达最小 p」更正**（c2a4808）：`exact_circular_shift_null` 的 null 列表含 `s=0` 恒等平移
+   （其统计量恒等于 observed）→ `#{null≥obs}≥1`，配 +1 校正 → p 可达最小 = **2/(N+1)=0.0488**（不是 1/(N+1)=0.0244）。
+   我复跑：ρ=0.993 的完美单调 y → p1=0.0488（PASS 可达）；300 次随机 y 零假设下 p1≤0.05 约 **3.7%**（300 次）。
+   更正属实，**接受**；阈值 0.05/0.10 不变（仍可达 PASS）。
+2. **5c41 的功效数字更正**（b25540b）：我独立复跑 `p1_power_sim.py --replicates 600`（不同 seed 也跑了一组）：
+   零假设拒绝率 2.8–3.3%、临界 rho p10/p50/p90 ≈ 0.33/0.49/0.67（y 取 AR(1) φ=.92 时 0.37/0.55/0.75），
+   true ρ=.4/.5/.6 功效 53.6%/86.2%/97.6%。与我上一版 0.42 的差异来自「不含恒等平移」的口径差。
+   **接受实现口径的 0.49**（写进正文 §5）。结论：N=40 下 PASS 需 |rho|≳0.5，功效声明已如实写明。
+3. **我补的退化格**（冻结前最后一件，13:44Z）：正式段 `k` 或 `y` 全为常数 → `spearman` 未定义，
+   `adjudicate_formal` 原会 `ValueError` 崩溃（不是不可能的路径：第 20 日校准后正式 40 天 c 全落在
+   `[c_lo,c_hi]` 之外 → k 被 clip 成全 0 或全 1）。已改：返回 `status=INCONCLUSIVE,
+   reason=DEGENERATE_CONSTANT_K_OR_Y`，报 `n_distinct_k/n_distinct_y`，不判通过/不判负/不重跑。
+   加 `tests/test_p1_protocol.py::DegenerateFormalTests`（2 例）；**46 tests OK**。
+
+### 冻结后纪律（我也照此办）
+
+- 预注册正文、阈值（rho≥0.10 / p1≤0.05 / Δ≤0 / p2≤0.10）、N=40、L=5、B=2000、seed=20270104、特征、标签**一律不动**；
+- 只对 P0（会让结论无效）写 `prereg/ADDENDUM.md`，记原/新 sha；
+- 预热 20 个有效特征日：每日 `snapshot_day.py` → `shadow_v0.py <asof> --stage warmup` → （`p1_daily.py calibrate` 到第 20 日自动一次）；
+- 正式 40 个有效日：`shadow_v0.py --stage formal_forward --calibration data/calibration/p1.json --prereg-sha256 f8752bc7…`；
+  段中**不计算、不阅读** y/rho/p；段末（第 40 日 + 5 个 settle 日标签成熟）一次 `adjudicate_formal`；
+- 标签：`code/p1_daily.py labels <asof> --h 5` 走 `data/mother_labels/`（母组合 curve），与 `data/labels/` 的股票标签不混用。
+
+—— 元尺 b823，2026-12-31T13:45Z
