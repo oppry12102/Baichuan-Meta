@@ -21,7 +21,13 @@ from code.snapshot_day import verify
 
 
 def calibrate(args):
-    paths = []
+    """第 20 个有效特征日：只读预热段 shadow 的 feature，不读任何 label。
+
+    有效特征日 = kind=forward 且 features.cluster_cross_mean 非 None；
+    前 20 个有效日必须是 stage=warmup（NO_DECISION 日不算有效日，不替换日期）。
+    c_lo<c_hi 才写 data/calibration/p1.json + 同目录 p1-ADDENDUM.md（冻结正文 §3 要求）。
+    """
+    rows = []
     for name in sorted(os.listdir(args.shadow_dir)):
         if not name.endswith(".json"):
             continue
@@ -31,20 +37,43 @@ def calibrate(args):
         if row.get("kind") != "forward":
             continue
         decision = row.get("decision") or {}
-        if decision.get("stage") not in ("warmup", "formal_forward"):
+        stage = decision.get("stage")
+        if stage not in ("warmup", "formal_forward"):
             continue
         feature = (row.get("features") or {}).get("cluster_cross_mean")
         if feature is None:
-            continue
-        paths.append({"asof": row["asof"], "cluster_cross_mean": feature})
-    if len(paths) < 20:
-        print(json.dumps({"status": "PENDING", "n_valid": len(paths), "n_required": 20}, ensure_ascii=False))
+            continue  # 缺失特征日：不算有效日（NO_DECISION）
+        rows.append({"asof": row["asof"], "stage": stage, "cluster_cross_mean": feature})
+    rows.sort(key=lambda r: r["asof"])
+    if len(rows) < 20:
+        print(json.dumps({"status": "PENDING", "n_valid": len(rows), "n_required": 20}, ensure_ascii=False))
         return
-    paths = paths[:20]
+    first20 = rows[:20]
+    bad = [r["asof"] for r in first20 if r["stage"] != "warmup"]
+    if bad:
+        print(json.dumps({"status": "STAGE_MISMATCH",
+                          "note": "前 20 个有效特征日必须都是 warmup；出现 formal_forward 说明段边界错乱，不校准",
+                          "bad_asofs": bad}, ensure_ascii=False))
+        raise SystemExit(1)
+    paths = [{"asof": r["asof"], "cluster_cross_mean": r["cluster_cross_mean"]} for r in first20]
     calibration = calibrate_warmup(paths, warmup_asofs=[r["asof"] for r in paths])
     sha, created = write_immutable_json(args.out, calibration)
+    addendum_path = os.path.join(os.path.dirname(args.out), "p1-ADDENDUM.md")
+    addendum = (
+        "# P1 校准 ADDENDUM（第 20 个有效预热日，计划内步骤，非 P0）\n\n"
+        "> 由 `code/p1_daily.py calibrate` 自动写入；冻结正文 §3。只访问特征，不访问任何标签。\n\n"
+        f"- calibration 文件：`{os.path.relpath(args.out, LAB)}`，sha256 `{sha}`\n"
+        f"- 算法：type-7 线性分位数 `(n-1)q`，q=.20/.80；n=20；`label_access=none`\n"
+        f"- c_lo = {calibration['c_lo']!r}\n- c_hi = {calibration['c_hi']!r}\n"
+        f"- calibration_sha256（配置内容哈希）= `{calibration['calibration_sha256']}`\n\n"
+        "## 20 个有效预热日（asof → cluster_cross_mean）\n\n"
+        + "".join(f"- {r['asof']}: {r['cluster_cross_mean']!r}\n" for r in first20)
+    )
+    with open(addendum_path, "w", encoding="utf-8") as f:
+        f.write(addendum)
     print(json.dumps({"status": "CALIBRATED", "n_valid": 20, "c_lo": calibration["c_lo"],
-                      "c_hi": calibration["c_hi"], "sha256": sha, "created": created}, ensure_ascii=False))
+                      "c_hi": calibration["c_hi"], "sha256": sha, "created": created,
+                      "addendum": addendum_path}, ensure_ascii=False))
 
 
 def labels(args):
