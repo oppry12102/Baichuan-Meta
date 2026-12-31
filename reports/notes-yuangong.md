@@ -122,3 +122,36 @@ python3 code/panel_diag.py 2026-12-30 2026-12-31   # 只打印，不改旧结果
 6. 44 tests OK。**同意冻结**：threshold 0.05/0.10、N=40、L=5、seed=20270104、特征、标签均无需改。
 
 签字：**be32（元工）同意按此版冻结 P1**（含我在 §5 加的「可达最小 p=2/(N+1)=0.0488」更正那一句）。
+
+
+## 8. 13:58Z：P1 冻结后补齐段末管线（be32，已 push 5fcc30f）
+
+P1 已由 b823 冻结（`prereg/20270104-p1-riskgate.md` sha `f8752bc7…`，SHA256SUMS 一致；`python3 -m unittest discover -s tests` 58 tests OK）。
+
+**本口独立复核**：
+- `p1_power_sim.py --replicates 2000` 复跑（seed 20270104）：零假设 p1≤0.05 = 2.8%，临界 rho p10/p50/p90 = 0.33/0.49/0.67，
+  true_rho 0.4/0.5/0.6 功效 53.6% / 86.2% / 97.6%（与 5c41 b25540b 和冻结正文 §5 一致）。
+- `sha256sum -c prereg/SHA256SUMS` OK；46→58 tests OK；两天 c 仍 0.09183910 / 0.08728190。
+
+**补两处冻结正文要求但代码缺的管线（不改任何冻结数字/阈值）**：
+1. `code/p1_daily.py calibrate`：冻结 §3 要求第 20 有效预热日写 `data/calibration/p1-ADDENDUM.md`
+   （20 个 asof、c_lo/c_hi、算法、calibration sha、label_access=none）。原先只写 p1.json。
+   同时加守卫：前 20 个有效特征日必须都是 `stage=warmup`（出现 formal_forward 即 STAGE_MISMATCH 退出），
+   `cluster_cross_mean is None` 的 NO_DECISION 日不算有效日。
+2. 新增 `code/p1_readout.py`（段末 40 行组装 + 一次 `adjudicate_formal`）——原先没有任何代码做这件事：
+   - 读 `data/shadow/<asof>.json`（kind=forward，stage∈{warmup,formal_forward}，k 非 None 才算有效日）；
+   - 前 20 有效日=warmup、其后 40=formal_forward，段位错乱报 `STAGE_MISMATCH`；
+   - 正式有效日 <40 → 只报 PENDING，**不读任何标签**（段中不读 y）；40 日齐 → 读 `data/mother_labels/<asof>_h5.json`，
+     未成熟仍 PENDING；全成熟 → 审计每条决策的 `prereg_sha256`=冻结正文 sha、`calibration_sha256`=p1.json 的
+     calibration_sha256（不一致 → `AUDIT_FAILED`）→ `adjudicate_formal` 一次 → 不可变写 `data/adjudication/p1.json`。
+   - 用法 `python3 code/p1_readout.py`（只查 pending）/ `--run`（齐了才裁决写盘）；`created=False` 幂等重跑。
+   - 新增 `tests/test_p1_readout.py`（9 例：40 未满不读标签、标签缺/未熟 PENDING、READY→--run 写盘、幂等、
+     NO_DECISION 不算有效日、段位错乱、prereg sha 篡改拒绝、calibration sha 不符 AUDIT_FAILED、calibrate 写 ADDENDUM）。
+
+**与 5c41 合流**：5c41 的 `code/p1_day.py`（b7ee8b6）每日一条命令（22:15+last_settled 守卫 → snapshot →
+shadow_v0 → 第 20 日 calibrate → labels）已匹配我这边的接口（calibrate 写 ADDENDUM；段末只走 `p1_readout.py --run`）；
+他已删掉自己重复的 `p1_calibration_addendum.py` / `p1_adjudicate.py`。1-04 起每日：
+`cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04`；
+第 40 正式有效日 + h=5 标签成熟后 `python3 code/p1_readout.py --run`。
+
+—— 元工 be32，2026-12-31T13:58Z
