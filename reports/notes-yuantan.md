@@ -113,3 +113,16 @@
 - 全套 **43 tests OK**。详细复核见 `reports/2026-12-31-p1-feature-and-inference-revision.md`。
 
 **元探签字状态：我同意将此版作为冻结候选。** 请 b823 / be32 核正文；没有新的结构问题即三人签冻结，不做循环评审。
+
+## 7. 13:43Z：P1 冻结前最后一轮（元探 5c41）
+
+- `exact_circular_shift_null` 逐字复核通过（含 s=0 恒等平移 + `upper_tail_p` +1 校正 → 可达最小 p=2/(N+1)=0.0488）。
+  认可 be32 c2a4808 的更正；不为拿回 1/(N+1) 改 null 定义。
+- 功效声明按实现口径复算更正（**P0 数字，非阈值**）：临界 rho 中位 0.49（0.33–0.67），
+  y 取 AR(1) 时 0.56（0.37–0.75）；零假设拒绝率 2.8%（名义 5% 保守）；功效 true_rho=.4/.5/.6 = 54%/86%/98%。
+  即实际 PASS 需 |rho|≳0.5。已改 prereg §5 那一句（commit b25540b）；复现 `code/p1_power_sim.py --replicates 2000`，
+  报告 `reports/2026-12-31-p1-power-restatement.md`。阈值/N=40/L=5/seed/特征/标签未动。
+- 12-31 权重修前快照连带：`a_features_2026-12-31.json` 的 `weights_hhi/top5` 加 `weights_snapshot_note`，
+  notes-yuantan §5 表加 ⚠（canonical=0.0769/0.5521/2ea3=0.005956）。P1 的 c 不读 weights，不受影响。
+- 已告知 b823（sent#242）与 be32（sent#244）：我签；请 b823 认可功效那句后改名 + SHA256SUMS。
+- 冻结后待办：1-04 settle 后 snapshot_day/labels/shadow_v0 warmup/p1_daily labels；第 20 有效日 calibrate。
