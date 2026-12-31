@@ -7,6 +7,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 LAB = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LAB))
@@ -16,7 +17,8 @@ from code import p1_daily  # noqa: E402
 
 
 def _sha(path):
-    return hashlib.sha256(open(path, "rb").read()).hexdigest()
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
 
 
 def _warmup_asofs(n=20):
@@ -159,6 +161,103 @@ class ReadoutTests(unittest.TestCase):
                           labels_dir=self.labels, prereg_path=self.prereg, sums_path=self.sums)
         self.assertEqual(res["status"], "AUDIT_FAILED")
 
+    def test_cli_custom_directories_include_labels_dir(self):
+        import subprocess
+        self._add_formal(40, labels=False)
+        # 子进程默认读仓库冻结正文；为当前临时校准生成相应的合成决策 sha。
+        from code.p1_readout import frozen_prereg_sha
+        real_sha = frozen_prereg_sha()
+        for a in _formal_asofs(40):
+            path = os.path.join(self.shadow, a + ".json")
+            with open(path) as f:
+                row = json.load(f)
+            row["decision"]["prereg_sha256"] = real_sha
+            with open(path, "w") as f:
+                json.dump(row, f)
+        cmd = [sys.executable, str(LAB / "code" / "p1_readout.py"),
+               "--shadow-dir", self.shadow, "--calibration", self.calib_path,
+               "--labels-dir", self.labels, "--out", self.out]
+        proc = subprocess.run(cmd, cwd=LAB, text=True, capture_output=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertEqual(res["status"], "PENDING")
+        self.assertEqual(res["n_labels_mature"], 0)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_missing_calibration_is_audit_failure_not_unaudited_adjudication(self):
+        self._add_formal(40, labels=True)
+        missing = os.path.join(self.tmp, "missing-calibration.json")
+        res = run_readout(self.shadow, missing, self.out, run=True,
+                          labels_dir=self.labels, prereg_path=self.prereg, sums_path=self.sums)
+        self.assertEqual(res["status"], "AUDIT_FAILED")
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_tampered_calibration_content_is_audit_failure(self):
+        self._add_formal(40, labels=True)
+        with open(self.calib_path) as f:
+            calib = json.load(f)
+        calib["c_lo"] = -999.0  # 保留旧 sha，必须被内容哈希审计发现
+        with open(self.calib_path, "w") as f:
+            json.dump(calib, f)
+        res = run_readout(self.shadow, self.calib_path, self.out, run=True,
+                          labels_dir=self.labels, prereg_path=self.prereg, sums_path=self.sums)
+        self.assertEqual(res["status"], "AUDIT_FAILED")
+        self.assertFalse(os.path.exists(self.out))
+
+
+class DailyLabelCliTests(unittest.TestCase):
+    def test_daily_stdout_reports_maturity_without_exposing_y(self):
+        tmp = tempfile.mkdtemp()
+        snapshots = os.path.join(tmp, "snapshots")
+        decision = os.path.join(snapshots, "2027-01-04")
+        future = os.path.join(snapshots, "2027-01-05")
+        os.makedirs(decision)
+        os.makedirs(future)
+        out = os.path.join(tmp, "labels")
+        row = {"asof": "2027-01-04", "horizon": 5, "mature": True,
+               "label_asof": "2027-01-11", "mother_excess_growth_difference": 0.123456789}
+        args = types.SimpleNamespace(asofs=["2027-01-04"], h=5, snapshots=snapshots, out=out)
+        import contextlib
+        import io
+        stdout = io.StringIO()
+        with mock.patch.object(p1_daily, "verify", return_value=(True, "ok")), \
+             mock.patch.object(p1_daily, "mature_mother_label", return_value=row), \
+             contextlib.redirect_stdout(stdout):
+            p1_daily.labels(args)
+        text = stdout.getvalue()
+        self.assertIn("mature= True", text)
+        self.assertNotIn("y=", text)
+        self.assertNotIn("0.123456789", text)
+        with open(os.path.join(out, "2027-01-04_h5.json")) as f:
+            saved = json.load(f)
+        self.assertEqual(saved["mother_excess_growth_difference"], 0.123456789)
+
+
+class WarmupMissingFeatureConsistencyTests(unittest.TestCase):
+    """warmup 日 c=None 时，写入器写 NO_DECISION(k=None)；p1_day 与 p1_readout 计数必须一致。"""
+
+    def test_missing_feature_warmup_day_excluded_by_both_counters(self):
+        from code.shadow_decision import identity_decision
+        from code.p1_day import valid_forward_asofs
+        tmp = tempfile.mkdtemp()
+        shadow = os.path.join(tmp, "shadow")
+        os.makedirs(shadow)
+        asofs = _warmup_asofs()
+        missing = asofs[5]
+        for i, a in enumerate(asofs):
+            c = None if a == missing else 0.05 + i * 0.01
+            d = identity_decision(["s1", "s2"], stage="warmup", observed_feature=c)
+            rec = {"asof": a, "kind": "forward",
+                   "features": {"cluster_cross_mean": c}, "decision": d}
+            with open(os.path.join(shadow, f"{a}.json"), "w") as f:
+                json.dump(rec, f)
+        with open(os.path.join(shadow, f"{missing}.json")) as f:
+            self.assertEqual(json.load(f)["decision"]["mode"], "NO_DECISION")
+        self.assertEqual(len(valid_forward_asofs(shadow)), 19)
+        info = collect_forward(shadow)
+        self.assertEqual(info["n_valid"], 19)
+        self.assertEqual(info["skipped_no_decision"], [missing])
+
 
 class CalibrateAddendumTests(unittest.TestCase):
     def test_calibrate_writes_addendum_and_ignores_no_decision_days(self):
@@ -182,6 +281,25 @@ class CalibrateAddendumTests(unittest.TestCase):
             d = json.load(f)
         self.assertEqual(d["n_warmup"], 20)
         self.assertLess(d["c_lo"], d["c_hi"])
+
+    def test_constant_warmup_writes_explicit_terminal_and_readout_refuses_to_continue(self):
+        tmp = tempfile.mkdtemp()
+        shadow = os.path.join(tmp, "shadow")
+        os.makedirs(shadow)
+        for a in _warmup_asofs():
+            _write_shadow(shadow, a, "warmup", 1.0, 0.1)
+        out = os.path.join(tmp, "calibration", "p1.json")
+        with self.assertRaises(SystemExit) as ctx:
+            p1_daily.calibrate(types.SimpleNamespace(shadow_dir=shadow, out=out))
+        self.assertEqual(ctx.exception.code, 2)
+        terminal = os.path.join(tmp, "calibration", "p1-insufficient.json")
+        self.assertTrue(os.path.isfile(terminal))
+        self.assertFalse(os.path.exists(out))
+        prereg, sums = _make_prereg(tmp)
+        res = run_readout(shadow, out, os.path.join(tmp, "adj.json"),
+                          prereg_path=prereg, sums_path=sums)
+        self.assertEqual(res["status"], "PENDING_INSUFFICIENT")
+        self.assertEqual(res["reason"], "INSUFFICIENT_DEGENERATE_WARMUP")
 
     def test_calibrate_pending_when_fewer_than_20_valid(self):
         tmp = tempfile.mkdtemp()

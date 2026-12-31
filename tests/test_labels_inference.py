@@ -49,6 +49,18 @@ class MotherLabelTests(unittest.TestCase):
         self.assertEqual(len(label["provenance"]), 3)
         self.assertEqual(len(label["provenance"]["2027-01-06"]["snapshot_manifest_sha256"]), 64)
 
+    def test_mature_label_is_stable_when_more_future_snapshots_arrive(self):
+        at_maturity = mature_mother_label("2027-01-04", 3, self.snaps[1:4])
+        later = mature_mother_label("2027-01-04", 3, self.snaps[1:5])
+        self.assertEqual(later, at_maturity)
+        self.assertNotIn("2027-01-08", later["provenance"])
+        self.assertEqual(set(later["provenance"]), set(later["component_dates"]))
+
+    def test_target_snapshot_provenance_excludes_beyond_horizon_curve_rows(self):
+        label = mature_mother_label("2027-01-04", 3, [self.snaps[3]])
+        self.assertEqual(set(label["provenance"]), set(label["component_dates"]))
+        self.assertNotIn("2027-01-08", label["provenance"])
+
     def test_later_target_snapshot_can_supply_intermediate_days(self):
         label = mature_mother_label("2027-01-04", 3, [self.snaps[3]])
         self.assertTrue(label["mature"])

@@ -15,8 +15,14 @@ class P1DayTests(unittest.TestCase):
         self.assertEqual(decide_stage(0, "/x", False), "warmup")
         self.assertEqual(decide_stage(19, "/x", False), "warmup")
         self.assertEqual(decide_stage(20, "/x", True), "formal_forward")
+        self.assertEqual(decide_stage(59, "/x", True), "formal_forward")
+        self.assertEqual(decide_stage(60, "/x", True), "complete")
         with self.assertRaises(SystemExit):
             decide_stage(20, "/x", False)
+
+    def test_formal_complete_does_not_require_another_decision(self):
+        # 60 个有效日后仍需每日建快照/回补标签，但不得把第 61 日写成正式段。
+        self.assertEqual(decide_stage(61, "/x", True), "complete")
 
     def test_valid_forward_counts_only_complete_rows(self):
         with tempfile.TemporaryDirectory() as d:
@@ -32,7 +38,8 @@ class P1DayTests(unittest.TestCase):
                 "eval_h1.json": {"h": "1", "rows": []},
             }
             for fn, row in rows.items():
-                json.dump(row, open(Path(d) / fn, "w"))
+                with open(Path(d) / fn, "w") as f:
+                    json.dump(row, f)
             self.assertEqual(valid_forward_asofs(d), ["2027-01-04"])
 
     def test_status_guard_time_and_settle(self):

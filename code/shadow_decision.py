@@ -28,17 +28,32 @@ def _config_sha(row: dict) -> str:
 
 
 def identity_decision(signal_ids: Sequence[str], *, stage: str, observed_feature: float | None = None) -> dict:
-    """k=1 的 Fixed Share 对照；warmup 的 c 只观察，不冒充已校准门。"""
+    """k=1 的 Fixed Share 对照；warmup 的 c 只观察，不冒充已校准门。
+
+    warmup 日 c 缺失/非法 = 预注册 §3 第 6 条 NO_DECISION（不得自动满仓/降仓），
+    该日不算有效特征日（§2 表；p1_day 与 p1_readout 的计数口径一致）。
+    dry_run 只做格式演练，不进入预热校准或正式段，保持恒等输出。
+    """
     if stage not in {"dry_run", "warmup"}:
         raise ValueError("identity_decision 只用于 dry_run/warmup")
-    return {
+    base = {
         "schema": DECISION_SCHEMA,
-        "mode": "identity_baseline",
         "stage": stage,
-        "k": 1.0,
-        "signal_weights": _equal_weights(signal_ids),
         "observed_cluster_cross_mean": observed_feature,
         "calibration_status": "not_applicable" if stage == "dry_run" else "pending_warmup_20_valid_days",
+    }
+    if stage == "warmup":
+        if observed_feature is None or isinstance(observed_feature, bool) \
+                or not isinstance(observed_feature, (int, float)) \
+                or not math.isfinite(float(observed_feature)):
+            return {**base, "mode": "NO_DECISION", "k": None, "signal_weights": None,
+                    "reason": "missing_or_invalid_cluster_cross_mean",
+                    "rationale": "预热日 c 缺失/非法：预注册 §3 第 6 条 NO_DECISION，不自动满仓/降仓，不计有效特征日。"}
+    return {
+        **base,
+        "mode": "identity_baseline",
+        "k": 1.0,
+        "signal_weights": _equal_weights(signal_ids),
         "rationale": "恒等基线；不把预热观察或事后格式演练称为已验证风险门。",
     }
 

@@ -60,14 +60,19 @@ def mature_mother_label(
     _parse_day(decision_asof)
     if not isinstance(horizon, int) or isinstance(horizon, bool) or horizon < 1:
         raise LabelError("horizon 必须是正整数")
+    # 先按路径顺序核对所有输入快照；母曲线中的“第 h 个后决策日”一旦确定，
+    # 更晚的 curve 日不再参与本标签。这样保留修订冲突审计，又避免成熟后 provenance 漂移。
     daily: dict[str, Mapping] = {}
     provenance = {}
+    seen_asofs = set()
+    label_asof = None
     for raw_path in sorted(future_snapshots, key=lambda p: Path(p).name):
         path = Path(raw_path)
         asof = path.name
         _parse_day(asof)
         if asof <= decision_asof:
             raise LabelError(f"future snapshot {asof} 不晚于 decision_asof {decision_asof}")
+        seen_asofs.add(asof)
         manifest = path / "manifest.sha256"
         if not manifest.is_file():
             raise LabelError(f"缺快照 manifest：{manifest}")
@@ -78,6 +83,10 @@ def mature_mother_label(
         # 保留此快照截止 asof 的行，防调用方把 t+20 全曲线当 t+1 的输入。
         eligible = [r for r in rows if isinstance(r, Mapping) and r.get("date", "") <= asof]
         index = _curve_index(eligible)
+        if label_asof is None:
+            candidates = sorted(day for day in index if decision_asof < day <= asof)
+            if len(candidates) >= horizon:
+                label_asof = candidates[horizon - 1]
         for day, row in index.items():
             if day <= decision_asof:
                 continue
@@ -87,11 +96,14 @@ def mature_mother_label(
                     raise LabelError(f"{day}: 不同后续快照的 mother_curve 行不一致，须 P0 审计")
                 continue
             daily[day] = row
-            provenance[day] = {
-                "snapshot": str(path), "snapshot_manifest_sha256": sha256_file(manifest),
-                "mother_curve_sha256": sha256_file(path / "mother_curve.json"),
-            }
-    days = sorted(daily)
+            # 第 h 个 curve 日之后的记录不属于本标签；即使它在目标快照的累计曲线里也不记。
+            if label_asof is None or day <= label_asof:
+                provenance[day] = {
+                    "snapshot": str(path), "snapshot_manifest_sha256": sha256_file(manifest),
+                    "mother_curve_sha256": sha256_file(path / "mother_curve.json"),
+                }
+
+    days = sorted(d for d in daily if label_asof is None or d <= label_asof)
     if len(days) < horizon:
         return {
             "schema": "mother-forward-label-v0", "asof": decision_asof, "horizon": horizon,
@@ -99,10 +111,11 @@ def mature_mother_label(
             "reason": "awaiting_future_settled_snapshots",
         }
     selected = days[:horizon]
-    label_asof = selected[-1]
+    if selected[-1] != label_asof:
+        raise LabelError(f"label_asof={label_asof} 与所选 curve 日不一致，须审计快照")
     # 快照集合有缺日时，连续 h 个 curve 交易日仍可取；但输入路径必须覆盖 label_asof，
     # 以保证我们实际见到了目标日的已校验快照，而非只靠更晚快照回填。
-    if label_asof not in {Path(p).name for p in future_snapshots}:
+    if label_asof not in seen_asofs:
         raise LabelError(f"缺目标日 {label_asof} 的快照，不能把更晚曲线当作当时已成熟")
     mother_growth = math.prod(1.0 + float(daily[d]["ret"]) for d in selected)
     bench_growth = math.prod(1.0 + float(daily[d]["bench_ret"]) for d in selected)

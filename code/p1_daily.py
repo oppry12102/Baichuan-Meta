@@ -56,7 +56,24 @@ def calibrate(args):
                           "bad_asofs": bad}, ensure_ascii=False))
         raise SystemExit(1)
     paths = [{"asof": r["asof"], "cluster_cross_mean": r["cluster_cross_mean"]} for r in first20]
-    calibration = calibrate_warmup(paths, warmup_asofs=[r["asof"] for r in paths])
+    try:
+        calibration = calibrate_warmup(paths, warmup_asofs=[r["asof"] for r in paths])
+    except ValueError as exc:
+        # 预注册 §3 已规定：分位相等 = 样本不足/不裁决，不得顺延或换特征。
+        # 留一个不可变、显式的终止状态，供每日编排和段末 readout 共同停住。
+        terminal = {
+            "schema": "p1-calibration-terminal-v0",
+            "status": "INSUFFICIENT_DEGENERATE_WARMUP",
+            "reason": str(exc), "n_warmup": 20,
+            "warmup_asofs": [r["asof"] for r in first20],
+            "quantile_method": "type7_linear_(n-1)q", "q_lo": 0.20, "q_hi": 0.80,
+            "label_access": "none", "feature": "cluster_cross_mean",
+        }
+        terminal_path = os.path.join(os.path.dirname(args.out), "p1-insufficient.json")
+        sha, created = write_immutable_json(terminal_path, terminal)
+        print(json.dumps({"status": terminal["status"], "terminal": terminal_path,
+                          "sha256": sha, "created": created}, ensure_ascii=False))
+        raise SystemExit(2)
     sha, created = write_immutable_json(args.out, calibration)
     addendum_path = os.path.join(os.path.dirname(args.out), "p1-ADDENDUM.md")
     addendum = (
@@ -93,8 +110,10 @@ def labels(args):
             continue
         out = os.path.join(args.out, f"{decision_asof}_h{args.h}.json")
         sha, created = write_immutable_json(out, row)
+        # 日常 stdout 可能被人直接看到：正式段只暴露成熟状态与审计 sha，不暴露 y。
+        # y 仍按冻结公式写入不可变标签文件，段末由 p1_readout.py 一次读取。
         print(decision_asof, "h=", args.h, "label_asof=", row["label_asof"],
-              "y=", row["mother_excess_growth_difference"], "sha=", sha[:12], "created=", created)
+              "mature=", True, "sha=", sha[:12], "created=", created)
 
 
 def main():

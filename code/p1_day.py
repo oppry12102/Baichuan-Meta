@@ -9,7 +9,9 @@
   * 前 20 个有效日写 `--stage warmup`（k=1 恒等观察臂）；第 20 个有效日写完后自动
     `p1_daily.py calibrate`（该命令同时写 data/calibration/p1.json + p1-ADDENDUM.md）；
   * 第 21 个有效日起 `--stage formal_forward --calibration data/calibration/p1.json --prereg-sha256 <sha>`，
-    段中不算/不读 y/rho/p（本脚本也绝不读母组合标签值，只调 labels 命令落盘成熟标签）。
+    段中不算/不读 y/rho/p（本脚本也绝不读母组合标签值，只调 labels 命令落盘成熟标签；
+    labels 的日常输出只报成熟状态/sha，不打印 y）。
+  * 正式 40 个有效日写满后不再把后续复核日误标为 formal_forward，但仍建快照并回补成熟标签。
 
 用法：
   python3 code/p1_day.py 2027-01-04                 # 正式日常
@@ -35,6 +37,7 @@ TZ = zoneinfo.ZoneInfo("Asia/Shanghai")
 QUIET_HOUR = 22
 QUIET_MINUTE = 15
 N_WARMUP = 20
+N_FORMAL = 40
 
 
 def _run(cmd, dry):
@@ -76,6 +79,8 @@ def decide_stage(n_valid_before, calibration_path, calibration_present):
         raise SystemExit(
             f"已有 {n_valid_before} 个有效预热日但缺校准文件 {calibration_path}："
             "先跑 p1_daily.py calibrate（会一并写 p1-ADDENDUM.md），不得跳步进正式段")
+    if n_valid_before >= N_WARMUP + N_FORMAL:
+        return "complete"
     return "formal_forward"
 
 
@@ -111,6 +116,10 @@ def main():
         last = status_guard(a.asof, allow_early=a.allow_early)
         print(f"[guard] last_settled_asof={last} >= {a.asof}; 时点检查通过")
 
+    terminal = os.path.join(os.path.dirname(a.calibration), "p1-insufficient.json")
+    if os.path.isfile(terminal):
+        raise SystemExit(f"校准已明确终止（{terminal}）：INSUFFICIENT_DEGENERATE_WARMUP；不得继续写正式段")
+
     snap_dir = os.path.join(a.snapshots, a.asof)
     if not os.path.isdir(snap_dir):
         rc, _ = _run([sys.executable, "code/snapshot_day.py", a.asof, "--out", a.snapshots], a.dry_run)
@@ -125,28 +134,42 @@ def main():
     stage = decide_stage(n_before, a.calibration, cal_exists)
     print(f"[state] 今日前有效预热/正式日数={n_before}；calibration={'有' if cal_exists else '无'}；stage={stage}")
 
-    cmd = [sys.executable, "code/shadow_v0.py", a.asof, "--stage", stage, "--out", a.shadow]
-    if stage == "formal_forward":
-        prereg_sha = hashlib.sha256(open(PREREG, "rb").read()).hexdigest()
-        cmd += ["--calibration", a.calibration, "--prereg-sha256", prereg_sha]
-    rc, _ = _run(cmd, a.dry_run)
-    if rc:
-        raise SystemExit("shadow_v0.py 失败")
-
-    n_after = n_before + 1
-    if (not cal_exists) and n_after == N_WARMUP:
-        print("[calibrate] 第 20 个有效预热日已写入 → 自动校准（只访问特征，不访问标签）")
-        rc, _ = _run([sys.executable, "code/p1_daily.py", "calibrate",
-                      "--shadow-dir", a.shadow, "--out", a.calibration], a.dry_run)
+    if stage == "complete":
+        print("[state] 20 预热 + 40 正式有效日已齐；本日不写影子决策，后续日属复核段")
+        n_after = n_before
+    else:
+        cmd = [sys.executable, "code/shadow_v0.py", a.asof, "--stage", stage, "--out", a.shadow]
+        if stage == "formal_forward":
+            with open(PREREG, "rb") as f:
+                prereg_sha = hashlib.sha256(f.read()).hexdigest()
+            cmd += ["--calibration", a.calibration, "--prereg-sha256", prereg_sha]
+        rc, _ = _run(cmd, a.dry_run)
         if rc:
-            raise SystemExit("p1_daily.py calibrate 失败")
-    elif cal_exists and n_after <= N_WARMUP:
-        print("[warn] 已有 calibration 但有效日数仍 <= 20：请核对（可能重复写入）")
+            raise SystemExit("shadow_v0.py 失败")
 
-    rc, _ = _run([sys.executable, "code/p1_daily.py", "labels", a.asof, "--h", "5",
-                  "--snapshots", a.snapshots, "--out", a.mother_labels], a.dry_run)
-    if rc:
-        raise SystemExit("p1_daily.py labels 失败（未成熟时它打印 pending，不算错）")
+        # NO_DECISION 不是有效日：不能以“调用过 writer”代替实际有效日计数。
+        n_after = (n_before + 1 if a.dry_run else len(valid_forward_asofs(a.shadow)))
+        if (not cal_exists) and n_after == N_WARMUP:
+            print("[calibrate] 第 20 个有效预热日已写入 → 自动校准（只访问特征，不访问标签）")
+            rc, _ = _run([sys.executable, "code/p1_daily.py", "calibrate",
+                          "--shadow-dir", a.shadow, "--out", a.calibration], a.dry_run)
+            if rc:
+                raise SystemExit("p1_daily.py calibrate 失败")
+        elif cal_exists and n_after <= N_WARMUP:
+            print("[warn] 已有 calibration 但有效日数仍 <= 20：请核对（可能重复写入）")
+
+    # 每天都回补 <= 今天的所有未成熟有效决策日；只处理“今天”会让旧标签永远不落地。
+    label_asofs = [d for d in valid_forward_asofs(a.shadow) if d <= a.asof]
+    if a.dry_run and stage != "complete" and a.asof not in label_asofs:
+        label_asofs.append(a.asof)
+        label_asofs.sort()
+    if label_asofs:
+        rc, _ = _run([sys.executable, "code/p1_daily.py", "labels", *label_asofs, "--h", "5",
+                      "--snapshots", a.snapshots, "--out", a.mother_labels], a.dry_run)
+        if rc:
+            raise SystemExit("p1_daily.py labels 失败（未成熟时它打印 pending，不算错）")
+    else:
+        print("[labels] 尚无需要 h=5 标签的有效决策日")
     print("[done]", a.asof, "stage=", stage, "n_valid_after=", n_after)
 
 

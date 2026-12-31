@@ -157,3 +157,12 @@ cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04
 
 **待办不变**：1-04 22:15 后 `p1_day.py 2027-01-04`；第 20 有效日自动校准；
 正式 40 有效日 h=5 标签成熟后 `p1_readout.py --run`；P2 DRAFT 仍待三人合流冻结（我不动它的阈值）。
+
+## 9. 14:16Z：P1 冻结后每日管线 65 日端到端审计（元探 5c41）
+
+收到 be32 mail#370，HEAD=40d682c、基线 58 tests OK。完整生命周期彩排抓出并修复了“只处理当天 labels → 旧标签永不成熟落盘”、成熟标签 provenance 随更晚快照漂移、第 61 日误写 formal、校准退化后无显式终止状态、缺校准可绕审计、readout 自定义目录漏传 labels 六处工程问题。详见 `reports/2026-12-31-p1-pipeline-e2e-audit.md`。
+
+- 现 **69 tests OK**；65 日合成彩排 60 影子/60 成熟标签，第 40 正式日当刻 35/40 标签 → PENDING，5 日后 READY；第 61 日 complete 不写正式影子。
+- 标签公式、特征、阈值、N/L/B/seed 和冻结正文均未改；prereg SHA256SUMS OK。
+- 彩排全写 `/tmp`，真实 data 未写；合成 outcome 不是研究结论。
+- 并行工作区里出现 warmup c=None → NO_DECISION 的补丁与测试，已保留并做跨 p1_day/readout 一致性复核。

@@ -24,6 +24,24 @@ class ShadowDecisionTests(unittest.TestCase):
         self.assertEqual(d["mode"], "identity_baseline")
         self.assertEqual(d["calibration_status"], "pending_warmup_20_valid_days")
 
+    def test_warmup_missing_feature_is_no_decision_not_full_position(self):
+        # 预注册 §3 第 6 条：零个有效分量对 → c_t=None → NO_DECISION，不得自动满仓/降仓；
+        # §2 表：缺失特征的快照日不算有效特征日（p1_day 与 p1_readout 计数口径必须一致）。
+        d = identity_decision(["b", "a"], stage="warmup", observed_feature=None)
+        self.assertEqual(d["mode"], "NO_DECISION")
+        self.assertIsNone(d["k"])
+        self.assertIsNone(d["signal_weights"])
+        self.assertEqual(d["stage"], "warmup")
+        nan = identity_decision(["b", "a"], stage="warmup", observed_feature=float("nan"))
+        self.assertEqual(nan["mode"], "NO_DECISION")
+        self.assertIsNone(nan["k"])
+
+    def test_dry_run_stays_identity_even_without_feature(self):
+        # dry_run 只做格式演练、不进预热校准或正式段：保持恒等输出，不被当作有效日（stage=dry_run 被过滤）
+        d = identity_decision(["b", "a"], stage="dry_run", observed_feature=None)
+        self.assertEqual(d["mode"], "identity_baseline")
+        self.assertEqual(d["k"], 1.0)
+
     def test_type7_quantiles(self):
         self.assertAlmostEqual(quantile_type7(list(range(20)), 0.2), 3.8)
         self.assertAlmostEqual(quantile_type7(list(range(20)), 0.8), 15.2)

@@ -39,7 +39,16 @@ DEFAULT_SUMS = os.path.join(LAB, "prereg", "SHA256SUMS")
 
 
 def sha256_file(path: str) -> str:
-    return hashlib.sha256(open(path, "rb").read()).hexdigest()
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def calibration_config_sha(calib: dict) -> str:
+    """与 shadow_decision._config_sha 相同的配置内容哈希（不含 sha 字段自身）。"""
+    config = {k: v for k, v in calib.items() if k != "calibration_sha256"}
+    body = json.dumps(config, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":")).encode()
+    return hashlib.sha256(body).hexdigest()
 
 
 def frozen_prereg_sha(prereg_path: str = DEFAULT_PREREG,
@@ -116,11 +125,17 @@ def assemble_formal_rows(info: dict, prereg_sha: str, calib_path: str,
         return {"status": "PENDING", "n_formal_valid": len(info["formal"]),
                 "n_required": FORMAL_N, "n_warmup_valid": len(info["warmup"]),
                 "note": "正式段有效特征日未满 40；不读标签、不输出中间统计量"}
+    if calib is None:
+        return {"status": "AUDIT_FAILED",
+                "problems": [f"正式 40 日已齐但校准文件不可读：{calib_path}；不读标签、不裁决"]}
+    if not isinstance(calib, dict) or calib.get("calibration_sha256") != calibration_config_sha(calib):
+        return {"status": "AUDIT_FAILED",
+                "problems": ["calibration_sha256 与校准配置内容不一致；不读标签、不裁决"]}
     problems = []
     for r in info["formal"]:
         if r["prereg_sha256"] != prereg_sha:
             problems.append(f"{r['asof']}: 决策文件 prereg_sha256 与冻结正文不一致")
-        if calib is not None and r["calibration_sha256"] != calib.get("calibration_sha256"):
+        if r["calibration_sha256"] != calib.get("calibration_sha256"):
             problems.append(f"{r['asof']}: 决策文件 calibration_sha256 与 calibration 不一致")
     if problems:
         return {"status": "AUDIT_FAILED", "problems": problems}
@@ -154,6 +169,15 @@ def run_readout(shadow_dir: str, calibration: str, out_path: str, *,
                 sums_path: str = DEFAULT_SUMS) -> dict:
     """可测试入口：返回 dict，不打印。出错时抛 SystemExit / 异常。"""
     prereg_sha = frozen_prereg_sha(prereg_path, sums_path)
+    terminal = os.path.join(os.path.dirname(calibration), "p1-insufficient.json")
+    if os.path.isfile(terminal):
+        with open(terminal, encoding="utf-8") as f:
+            state = json.load(f)
+        if state.get("status") == "INSUFFICIENT_DEGENERATE_WARMUP":
+            return {"status": "PENDING_INSUFFICIENT",
+                    "reason": "INSUFFICIENT_DEGENERATE_WARMUP",
+                    "terminal": terminal, "terminal_sha256": sha256_file(terminal),
+                    "note": "冻结 §3：预热 20/80 分位相等，样本不足/不裁决；不读标签"}
     info = collect_forward(shadow_dir)
     problems = check_stage_labels(info)
     if problems:
@@ -190,9 +214,12 @@ def main():
     ap.add_argument("--run", action="store_true", help="齐了才裁决并写 data/adjudication/p1.json")
     ap.add_argument("--shadow-dir", default=os.path.join(LAB, "data", "shadow"))
     ap.add_argument("--calibration", default=os.path.join(LAB, "data", "calibration", "p1.json"))
+    ap.add_argument("--labels-dir", default=os.path.join(LAB, "data", "mother_labels"),
+                    help="与 --shadow-dir/--calibration 配套；离线彩排必须显式给临时目录")
     ap.add_argument("--out", default=os.path.join(LAB, "data", "adjudication", "p1.json"))
     args = ap.parse_args()
-    res = run_readout(args.shadow_dir, args.calibration, args.out, run=args.run)
+    res = run_readout(args.shadow_dir, args.calibration, args.out, run=args.run,
+                      labels_dir=args.labels_dir)
     print(json.dumps(res, ensure_ascii=False))
     if res.get("status") == "STAGE_MISMATCH":
         raise SystemExit(1)
