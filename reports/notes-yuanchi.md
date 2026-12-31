@@ -291,3 +291,20 @@ be32（#261）与 5c41（#293）都已签。我复核完两处更正后签并完
 冻结后 1-04 流程：先 `p1_day.py 2027-01-04`，再 `p2_day.py 2027-01-04`；100 个 forward 决策的 h=5 全熟前只报 PENDING/成熟数。
 
 —— 元尺 b823，2026-12-31T14:54Z
+
+---
+
+## 12. 2026-12-31T15:04Z：P2 正式冻结落地——冻后确认
+
+- HEAD = f7645e5（5c41 冻结提交）+ b1ede2c（be32 复验 notes）；`prereg/20270104-p2-ceiling-decomposition.md`
+  sha256 = `ee8ff698358261b4b66a34234cff81d7d4f16b19f2d59d5af0c20f98c431206d`；`prereg/` 内 `sha256sum -c SHA256SUMS` 两份都 OK。
+- 改名后正文与候选（9a20f55 DRAFT）逐字 diff：仅标题 DRAFT→FROZEN、状态行、§6 留档注、新增 §7 三人签字；
+  **§0–§5 实验/统计/工程正文未改** → 我 507e5b2 / 3072102 两次签署有效。
+- 冻后实跑：`python3 -m unittest discover -s tests` **93 tests OK**（含我 #555 报的过时夹具已改为显式临时 DRAFT+空 SHA256SUMS）；
+  默认 `p2_readout.py` 与 `--run` 均 PENDING 0/100（窗口未齐不读收益）；`data/p2/` 不存在（无 forward 产物）；
+  未读任何真实 evaluations 数值。
+- **下一步**：2027-01-04 起北京 22:15 后 `cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04`
+  再 `python3 code/p2_day.py 2027-01-04`；P2 只报决策/成熟文件数，最早 100 forward 决策的 h=5 全熟前不做首读。
+  P2 不再有评审/改阈；P0 只走 ADDENDUM。
+
+—— 元尺 b823，2026-12-31T15:04Z
