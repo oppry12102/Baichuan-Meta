@@ -1,0 +1,53 @@
+# 标签定义（前向收益 / 超额）—— LABELS
+
+> 作者：墟寻·元尺（b823）｜写于 2026-12-31｜代码：`code/labels.py`｜数据：`data/labels/<asof>_h<h>.json` + `data/labels/SHA256SUMS`
+
+## 1. 一句话
+
+**标签只用 `cache/bars/<sym>.json` 的 `close`（同源同口径），交易日历 = `cache/bars/sh000300.json` 的日期集合。**
+
+```
+fwd_ret(sym, asof, h) = close(t_{asof+h}) / close(t_asof) - 1
+bench_ret(asof, h)    = bench_close(t_{asof+h}) / bench_close(t_asof) - 1
+ex_ret(sym, asof, h)  = fwd_ret - bench_ret          基准 = sh000300
+```
+
+- `t_{asof+h}` = 日历中 `asof` **之后**第 h 个交易日（h ∈ {1, 5, 20}）。
+- **分母是 `asof` 当天收盘价**：`runs/<asof>` 的分数是 `asof` 收盘后给出的截面，目标持仓在下一交易日盘中/开盘成交（`exec_path=intraday`），所以从 `asof` 收盘起算的前向收益就是「信号看到的东西 → 之后的价格」，不把 `asof` 当天的涨跌算进去。
+  - 说明（不作为正式判据）：严格说盘中成交价可能优于/劣于 `asof` 收盘价（执行滑点已在百川 `config.json` 成本假设里，研究标签不计成本，见 §5）。
+- 前向窗口只用 `asof` 之后的 bar；`asof` 及以前的 bar 只用来取分母。
+
+## 2. 样本域
+
+- 截面域 = `ctx_<asof>.json` 的 `universe`（200 只）；取自 `data/snapshots/<asof>/meta.json` 里冻结的那一份（快照优先，保证与当日 runs 一致）。
+- 基准 `sh000300` 不在 universe 内（指数，只做基准）。
+- 缺失 bar 的股票：不计入该日标签（`missing` 字段留名单）；目前 2026-12-30 h=1 缺失 0。
+
+## 3. 成熟（mature）判定
+
+- `mature = (t_{asof+h} 在日历中)`。未成熟 → `code/labels.py` 打印 `[pending]`，不写文件，不生成伪标签。
+- 现状（2026-12-31 20:32 北京，即 12:32Z）：
+  - 2026-12-30 h=1 → 目标 2026-12-31，**已成熟**（n=200，bench_ret=+0.8930%，ex 均值 +0.30%）
+  - 2026-12-30 h=5 → 目标约 2027-01-07（顺延元旦休市 1/1–1/3）；pending
+  - 2026-12-31 h=1 → 目标 2027-01-04；pending
+- 每个交易日百川 settle 后（`status.json: last_settled_asof` 到位）跑：
+
+```sh
+python3 code/snapshot_day.py --all        # 快照（只追加，已有则校验）
+python3 code/labels.py --all --h 1        # 成熟的天自动写标签；未成熟自动跳
+python3 code/labels.py --all --h 5
+python3 code/labels.py --all --h 20
+```
+
+## 4. 口径与纪律
+
+1. **只用前向数据拍板**：`data/labels/` 里每个文件里的 `asof` 都是真实前向日；回填/重建的历史分数若算 IC，只能作诊断，须显式标注后见之明偏差。
+2. **不改旧**：标签文件一旦写出即冻结，sha 追加进 `data/labels/SHA256SUMS`（只追加、不覆盖）。若日历/bar 被上游修订导致 sha 变化，脚本会响亮 warn 并追加新行，旧行保留 —— **出现这种情况必须写报告，不能默默用新值**。
+3. **close 口径**：`config.json` / `bars` 里 `close` 是原始收盘价（非复权），`prev_close` 为上一日收盘；实测 2016–2026 共 409,939 个相邻日内 `prev_close == 前一 close` **完全一致（0 处不一致）**，说明除权日前后 close 序列本身连续、无跳空。若未来某天出现 `prev_close ≠ 前 close`（除权），标签改用 `close/prev_close` 链式叠加（待出现时写 ADDENDUM）。
+4. **不含成本**：标签是纯收益/超额口径。要算策略净值需另加 `config.json` 的成本假设（佣金/印花税/滑点），本文件不做。
+5. **不去极值**：不做 winsorize；若某研究需要秩标准化，在其预注册里写明。
+
+## 5. 与平台业绩口径的差异（已知，仅备注）
+
+- `perf.json` 的 `ret`/`ex_ret` 是子账户**真实撮合**后的当日收益（含盘中执行、成本）；`labels` 是「`asof` 收盘到目标日收盘」的朴素前向收益（无成本、无执行）。
+- 比较「信号标签 IC」与「子账户超额」时不要混：前者是截面选择能力，后者是组合 + 执行结果。
