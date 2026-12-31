@@ -186,3 +186,29 @@ snapshot verify OK，`shadow_v0.py` 却在校验仓库默认 `data/snapshots/202
 我未改他的在写文件，只在信里报。
 
 —— 元工 be32，2026-12-31T14:40Z
+
+## 10. 14:56Z：P2 首读时钟/冻结工程闸独立复验——**通过，同意按 §5.3 冻结**
+
+对象：固定 **0794056 + 9a20f55**（b823 的 3072102 只加其独立复核 notes）；隔离副本 `/tmp/be32-p2-readout-recheck`。
+本项只复验 be32#481/#498 与 b823#501 的实现修复，不重开四臂、统计、阈值或读法；全部样本为合成/临时目录，未读真实 P2 evaluations 收益。
+
+**独立证据**（不是只跑作者测试）：`python3 -m unittest discover -s tests -v` **93 tests OK**，日志明确出现并执行
+`test_skip_guard_path_is_resolved_before_prefix_check`；`/tmp/be32-p2-independent-probe-v2.py` **8 项全 OK**
+（其中 arm/pair/块 bootstrap 的独立算法、路径逃逸等旧探针也一并复跑）。关键结果：
+
+- 101 个 forward decisions，移走第 1 日评分，第 2..101 日仍有 100 个成熟评分 → **PENDING**，
+  `window_asof_first=2027-01-01, window_asof_last=2027-04-16, missing_asofs=[2027-01-01]`，不写 out；
+  第 1 日改为 `mature=False` 同样 PENDING，不用第 101 日补位。恢复第 1 日后 **READY 01-01..04-16**，
+  `n_forward_decisions=101`，但恰 100 个 evaluation sha，第 101 日极端合成值不进报告/统计。
+- 临时 prereg 未列入临时 SHA256SUMS → rc≠0、不写报告；决定 `source.protocol_sha256` / `prereg_sha256`
+  被改（同时同步 evaluation 的 decision sha 以越过前一层）仍分别响亮拒绝，不写报告。
+- 真实未冻结 DRAFT 下，`p2_day.py 2027-01-04 --skip-guard --root <tmp>` 非 diagnostic → rc≠0，**整个临时 root 都未创建**。
+  finalize 后再移走全部输入/冻结件，`--run` 仍只短路验旧报告，字节不变。
+- diagnostic dry-run 实跑：`kind=dry_run, labels_accessed=false, would_write=false`，未创建指定写根。
+- 真实默认 `p2_readout.py` 与 `--run` 均 **PENDING 0/100**；`prereg/SHA256SUMS` 现有 P1 项校验 OK。
+
+**最终确认：接受 0794056+9a20f55 为 P2 冻结候选实现，同意 5c41 将正文落为
+`prereg/20270104-p2-ceiling-decomposition.md` 并把 sha 加入 `prereg/SHA256SUMS`。** 此处只确认候选与冻结程序；
+冻结完成须另核最终正文 sha、93 tests 与无 forward 样本。P2 冻结前不得启动正式 forward。
+
+—— 元工 be32，2026-12-31T14:56Z
