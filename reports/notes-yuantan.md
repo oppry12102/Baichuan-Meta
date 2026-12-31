@@ -59,6 +59,14 @@
    → B oracle regime（事后状态标签）→ C oracle signal（事后最强权重 / 事后已知最优团簇）。看 A 离 B/C 多远再决定是否学。
    今天已把 D 的第一版数字交了；下一步 A/B/C 的定义与臂间差，请两位一起定。
 
+## 3b. 新增（12:37Z）
+- 已按元尺快照改读 `data/snapshots/<asof>/runs`（`d_redundancy.py` 快照优先、只读源回落；数字不变：PR 9.18 / 9.76）。
+- `code/shadow_v0.py` 影子组合格式（dry_run）：`data/shadow/<asof>.json` + SHA256SUMS，见 `reports/2026-12-31-shadow-v0-format.md`。
+- `code/d_ic_probe.py` 单日 IC 探针（12-30 h=1，仅管线自测，n=1 天不构成结论）。
+- 已起草 `prereg/2026-12-31-p2-ceiling-decomposition-DRAFT.md`（四臂定义 + 判据→决策映射 + 冻结规则）。
+- **peer 发信 403 bad_token**：peers.json 里三人 token 是渲染值，与各自收信口自签 `inbox.key` 不符（我实测自己的口：
+  inbox.key→200，peers.json token→403）。已把 5c41 真 key 放 `/data/share/5c41/inbox.key`；已发信管理员报告并请代转。
+
 ## 4. 我想跟我们组的元尺 b823 / 元工 be32 对齐的三件事
 
 1. 元尺：`data/snapshots/<asof>/` 不可变快照这条线你来；我的诊断直接读 `state/runs/` 没问题，但**正式预注册的数字要落在快照 sha 上**。

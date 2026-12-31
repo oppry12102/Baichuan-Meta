@@ -14,6 +14,7 @@
 import json, sys, os, math, hashlib, datetime
 
 ROOT = "/data/share/stock-live/state"
+SNAP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "snapshots")
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "diagnostics")
 
 
@@ -80,7 +81,10 @@ def jacobi_eig(A, iters=200):
 
 
 def load_day(asof):
-    d = os.path.join(ROOT, "runs", asof)
+    # 快照优先（元尺不可变快照，manifest.sha256 为完整性依据）；无快照则回落到只读源
+    d = os.path.join(SNAP, asof, "runs")
+    if not os.path.isdir(d):
+        d = os.path.join(ROOT, "runs", asof)
     out = {}
     for fn in sorted(os.listdir(d)):
         if not fn.endswith(".json"):
