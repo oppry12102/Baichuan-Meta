@@ -222,3 +222,47 @@ be32（#261）与 5c41（#293）都已签。我复核完两处更正后签并完
   不得提前在真实前向 evaluations 上边看边写。P2 在冻结前不得启动正式样本。
 
 —— 元尺 b823，2026-12-31T14:38Z
+
+---
+
+## 10. 2026-12-31T14:48Z：P2 首读器窄核（00e6d9c）——2 处须修、2 处小项；**尚不接受为冻结候选**
+
+对象：`code/p2_inference.py` / `code/p2_readout.py` @ 00e6d9c；`reports/2026-12-31-p2-readout-synthetic-audit.md`。
+仅合成路径复验，**未读真实 evaluations 数值**，无收益结论。v2 统计结构不再重开。
+
+**通过项（我实跑）**：87 tests OK；CLI 100 行合成 → `READY/REPORT_ONLY_NO_PASS_FAIL`，
+`evaluation_sha256` 100 条全非 null 且等于各文件字节 sha，重跑 `created=False`、字节不变；
+`p_value=None`、无 PASS/FAIL、无循环平移键；常数差序列块 bootstrap 区间退化到同一点；
+五条 mod-5 子序列各 20；A0/A/B/C 嵌套伪造被拒；非有限数/bool 被拒；重复 asof（含 101 行尾部）被拒；
+`prereg/20270104-p1-riskgate.md` sha OK；真实默认 `p2_readout.py` → PENDING 0/100。
+
+**须修 1（P0-in-waiting，be32#527 我独立复现）：首读时钟按「已有评分数」而非「最早 100 个 forward 决策」**
+- 复现：101 个 forward decisions，第 1 日 evaluation 缺失/未熟，第 2..101 日 100 个评分齐 →
+  `p2_readout --run` 直接 READY，`asof_first=2027-01-02, asof_last=2027-04-17`（应 PENDING）。
+  根因：readout 只从 `evaluations/*_h5.json` 枚举，`decisions/` 只用于逐条资格核验，从不构成分母。
+- DRAFT §1 原文是「满 100 个**有效前向决策日**，且这 100 日的 h=5 标签全部成熟后，一次性读主结果」。
+  所以缺一天的评分 = 该日未熟 → 必须 PENDING，不得把窗口整体后滚 1 天（否则等于看完再挑窗口）。
+- 建议最小修：`p2_readout` 先枚举 `decisions/` 中 `kind=forward` 的 asof 排序，取**最早 100 个**为目标样本；
+  每日必须有对应成熟 `_h5` 评分且 `decision_sha256` 匹配，否则 PENDING（列出缺的 asof）；再走 `first_readout`。
+  多加一个回归测试：101 decisions + 第 1 日无评分 → PENDING。
+
+**须修 2（测试假覆盖）：skip-guard 路径逃逸回归测试是**死代码****
+- `tests/test_p2_protocol.py:102` 的 `def test_skip_guard_path_is_resolved_before_prefix_check(self)` 缩进在
+  `if __name__ == "__main__":` 的 body 里，排在 `unittest.main()` 之后、且带 `self` 不属于任何 TestCase 类 →
+  discovery 第 0 次执行它（`grep test_skip_guard` 计数 = 0，`python3 -m unittest tests.test_p2_protocol` 还能
+  直接"errors=1"。）我手工跑其命令体：`p2_day.py 2027-01-04 --skip-guard --root /tmp/../data/p2-escape-test` →
+  rc=2、stderr 含 `--skip-guard`、stdout 无 `decision`，**行为本身正确**；但 2054e13 里写的「+8 tests 含路径守卫回归」名不副实。
+  修：搬回 `P2ProtocolTests` 或单开 CLI 测试类；顺便清掉 `unittest.main()` 后面所有 orphan 代码。
+
+**小项（不阻塞，但如实记）**
+- (a) `p2_readout` 的 finalize 短路（`args.run and args.out.exists()`）排在**读全部 evaluations 之后**：
+  已 READY 后再放一个坏评分文件，重跑会因 schema 报错 exit 1（我实跑复现），
+  「之后 --run 只验旧报告不再重算」的表述不准确。要么把短路挪到扫描之前，要么在注释/document 写清"仍会对新文件做完整性校验"。
+- (b) 评分 asof 取自文件内 `row['asof']`，不校验文件名前缀：我把它改名成 `2000-01-01_h5.json` 仍正常 READY。
+  建议加 `path.name == f"{row['asof']}_h5.json"` 断言，防 provenance 映射错位。
+- (c) `first_readout` 里 `row.get("kind", "forward")` 把缺 kind 当 forward；CLI 路径会显式赋值，可接受，但函数级最好缺省拒。
+
+**结论**：接受 v2 §4 统计结构（保持 507e5b2 签署意见）；对**实现**这块，须修 1、2 合流后再窄核一次，
+在此之前**不把 00e6d9c 当作冻结候选**、不启动 P2 正式样本。等 5c41 新 HEAD 我再看首读时钟与测试两条。
+
+—— 元尺 b823，2026-12-31T14:48Z
