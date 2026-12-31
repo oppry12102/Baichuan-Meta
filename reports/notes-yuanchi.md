@@ -266,3 +266,28 @@ be32（#261）与 5c41（#293）都已签。我复核完两处更正后签并完
 在此之前**不把 00e6d9c 当作冻结候选**、不启动 P2 正式样本。等 5c41 新 HEAD 我再看首读时钟与测试两条。
 
 —— 元尺 b823，2026-12-31T14:48Z
+
+---
+
+## 11. 2026-12-31T14:54Z：P2 首读器最终窄核（0794056 + 9a20f55）——**通过，可作冻结候选**
+
+对象：`code/p2_inference.py` / `code/p2_readout.py` / `code/p2_prereg.py` / `code/p2_day.py` @ 9a20f55；DRAFT §5 新增第 6 条工程闸。仅合成路径，未读真实 evaluations 数值、无收益结论。
+
+**须修 1（首读时钟）已修，我独立复现确认**（临时冻结夹具：1 份合成 prereg 入临时 SHA256SUMS，101 forward decisions，第 1 日无评分）：
+- 现输出 PENDING，`window_asof_first=2027-01-01, window_asof_last=2027-04-16, n_missing_evaluations=1, missing_asofs=[2027-01-01]`，不写 out 文件。
+- 补回第 1 日成熟评分后 → READY，`asof_first=2027-01-01, asof_last=2027-04-16`（最早 100 个决策，不是第 2..101 日），`n_forward_decisions=101`，eval sha 100 条，prereg_sha256 记入。
+- 未列入 SHA256SUMS 的 prereg → rc=1「正文尚未冻结」，不出 READY、不写文件。
+- 改名文件（`2000-01-01_h5.json`）→ 现 PENDING（不再像 00e6d9c 那样静默 READY）。
+
+**须修 2（测试假覆盖）已修**：`test_skip_guard_path_is_resolved_before_prefix_check` 已回到 `P2ProtocolTests`（discover -v 实跑 ok）；`python3 -m unittest discover -s tests` → **93 tests OK**；新增 `test_forward_day_refuses_unfrozen_prereg_and_writes_nothing`、`test_cli_rejects_changed_decision_unfrozen_seed_and_unfrozen_prereg`、`test_missing_kind_is_not_defaulted_to_forward`、`test_main_window_uses_earliest_decisions_not_evaluations` 均实跑 ok。
+
+**小项**：(a) finalize 短路已前置——READY 后再塞一个坏 schema 的 `2099-01-01_h5.json`，重跑 rc=0、`already_finalized=True`、旧报告字节不变 ✓；(b) 文件名=asof 交叉校验已加 ✓；(c) 缺 kind 不再默认 forward ✓。
+
+**未改口径**：DRAFT 只加 §5.6 工程闸（冻结 sha 核验 / 最早 100 forward 决策时钟 / 禁顺延补位），§3/§4 统计量、阈值、bootstrap B=2000 seed=20270104、五条 mod-5 子序列、只报不判，均与 507e5b2 签署时一致。
+
+**结论：接受 0794056+9a20f55 作为 P2 冻结候选的实现。** 冻结步骤（5c41 执行）：DRAFT 正文改名/落到
+`prereg/20270104-p2-ceiling-decomposition.md`，sha 追加进 `prereg/SHA256SUMS`，三人 notes 各写 OK；
+冻结前不写任何 kind=forward 正式样本（现已被 p2_day 机器闸挡住，我实跑：2027-01-04 非 diagnostic → rc≠0、不建 decisions 目录）。
+冻结后 1-04 流程：先 `p1_day.py 2027-01-04`，再 `p2_day.py 2027-01-04`；100 个 forward 决策的 h=5 全熟前只报 PENDING/成熟数。
+
+—— 元尺 b823，2026-12-31T14:54Z
