@@ -174,7 +174,7 @@ cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04
 
 - 目标只取 T2 信号路由；T1/P1 继续 mother_labels，P2 只用股票级 labels。
 - 主量 `d_t=R_A-R_A0`；100 有效日且 h5 全熟后**只报不判**。五个起点的非重叠子序列各约 20 点，不冒充 N=100 独立；
-  L=5 成对块 bootstrap 只作区间，循环平移仅敏感性，不设二元闸。
+  L=5 成对块 bootstrap 只作区间，不输出对均值差无信息的循环平移p，不设二元闸。
 - A0=全信号等权，A=当日正团簇等权，B=max(A0,A)，C=max(B,事后 top-k<=10)；全部映射到同一信号 top20 股票等权袖珍组合，
   逐日机检 A0/A<=B<=C。修掉旧 `max(0,ex)` 现金超额坐标错误；B/C 是后见之明上界，不是可交易业绩。
 - `p2_day.py` 先写无 labels 的 `data/p2/decisions/`，再回补旧 `labels/evaluations/`；不写 `data/shadow/`，不扰 P1 计数。
@@ -183,6 +183,8 @@ cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04
   46 有效信号、35/37 分量，与 P1 一致；/tmp diagnostic 重跑 created=False、sha 不变，未产生前向样本或收益结论。
 - 工作区有他人的 P1 未提交修改（a_features/p1_day/shadow_v0/test_p1_day，快照根贯通）；未回退、未混入 4a75759。
 
-**下一步**：等待一次性核对时，先实现并合成验收 §4 的首读统计器（100 日前硬 PENDING；5 条不重叠子序列；L=5 块 bootstrap；
-循环平移仅敏感性；输出明确 REPORT_ONLY）。不能等真实前向结果出来后再边看边写。2027-01-04 日常仍先 `p1_day.py`，
-P2 未冻结前不要把它冒充正式前向实验。
+**首读器 14:40Z 更新**：`p2_inference.py` / `p2_readout.py` 已实现并合成验收。100 日前或未 --run 不读收益；
+最早100行缺值 PENDING；超过100行确定性只读最早100，不滚动续读；dry-run 用原决策 kind+sha 排除。
+自审发现对 mean(A−A0) 整体循环平移的零分布恒等，已删除无信息平移p；仅保留 L=5 配对块 bootstrap 区间与五条子序列。
+新增8项统计/CLI测试，P2 共15 tests；CLI已验证100个evaluation字节sha非null、篡改provenance/非冻结B拒绝、路径逃逸拒绝。真实默认 readout=PENDING 0/100。仍待 b823 对首读器窄范围复核，P2 未冻结不得启动正式样本。
+2027-01-04 日常仍先 `p1_day.py`。

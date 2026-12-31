@@ -97,12 +97,15 @@ def main() -> None:
     ap.add_argument("--skip-guard", action="store_true", help="仅临时目录彩排；正式运行禁止")
     ap.add_argument("--dry-run", action="store_true", help="只构造当前决策并打印摘要，不写文件、不回补标签")
     args = ap.parse_args()
+    # resolve 后再判路径；/tmp/../data 不能借字符串前缀绕过正式数据守卫。
+    args.root = args.root.resolve()
+    args.snapshots = args.snapshots.resolve()
+    if args.skip_guard and not (args.diagnostic or args.root.is_relative_to(Path("/tmp"))):
+        ap.error("--skip-guard 仅允许 diagnostic 或已 resolve 的 /tmp 彩排根")
     if args.diagnostic and args.asof >= START_ASOF:
         ap.error("--diagnostic 只允许 2027-01-04 前快照")
     if not args.diagnostic and args.asof < START_ASOF:
         ap.error("2027-01-04 前数据只能 --diagnostic，不得写入前向样本")
-    if args.skip_guard and not (args.diagnostic or str(args.root).startswith("/tmp/")):
-        ap.error("--skip-guard 仅允许 diagnostic 或 /tmp 彩排")
 
     if not args.skip_guard:
         last = status_guard(args.asof, allow_early=False)
