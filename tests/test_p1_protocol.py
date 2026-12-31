@@ -99,7 +99,8 @@ class NullResolutionTests(unittest.TestCase):
         y = [v for v in k]
         r = exact_circular_shift_null(k, y, spearman)
         self.assertEqual(r["n_shift_origins"], n)
-        self.assertEqual(r["p_floor"], 1 / (n + 1))
+        # null 含 s=0 恒等平移（统计量=obs），再叠 +1 校正 → 可达最小 p = 2/(n+1)
+        self.assertEqual(r["p_floor"], 2 / (n + 1))
         self.assertLessEqual(upper_tail_p(r), 0.05)
         rows = [{"asof": ("2027-03-%02d" % (i + 1) if i < 31 else "2027-04-%02d" % (i - 30)),
                  "k": k[i], "y": y[i], "label_asof": "2027-06-30"} for i in range(n)]

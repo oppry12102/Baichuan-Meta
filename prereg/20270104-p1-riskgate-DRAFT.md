@@ -68,13 +68,18 @@ y_t^5 = Π_{i=1..5}(1 + mother_ret_{t+i}) - Π_{i=1..5}(1 + bench_ret_{t+i})
 
 正式 40 行必须按 asof 排序；`code/p1_protocol.py::adjudicate_formal` 一次计算。两种检验均用**对 k 的循环平移、固定 y** 构造零假设：
 **精确枚举全部 N 个起点** `s∈{0..N−1}`（`inference.exact_circular_shift_null`，`method=exact_circular_shift_all_origins`；无随机抽样，
-p=(1+#{null≥obs})/(1+N)，p 下限=1/(N+1)=0.0244）。**不用块边界起点**——`{0,L,2L,…}` 只有 8 个不同平移，p 下限≈0.126，
+p=(1+#{null≥obs})/(1+N)）。**不用块边界起点**——`{0,L,2L,…}` 只有 8 个不同平移，p 下限≈0.126，
 使 p≤0.05 永久不可达（2026-12-31T13:25Z 元尺审计 `reports/2026-12-31-p1-null-resolution-audit.md` + `code/p1_null_audit.py`）。
+**可达最小 p 的口径更正（be32，2026-12-31T13:33Z）**：null 列表含 s=0 恒等平移（其统计量恒等于 observed），
+故 #{null≥obs} 至少为 1；配合 +1 校正，可达最小 p = (1+1)/(1+N) = **2/(N+1) = 0.0488**（N=40；不是 1/(N+1)=0.0244）。
+因此 p1≤0.05 仅在 observed **严格大于其余 N−1 个平移值**时成立；若与某个平移并列最大则 p=3/(N+1)=0.0732。
+这是名义 5% 下的保守检验（模拟零假设下 p1≤0.05 约 2–4% 出现）。代码字段 `p_floor` 已改为 2/(N+1)
+（`tests/test_p1_protocol.py::NullResolutionTests`）。阈值 0.05/0.10 与 N/L/seed 未改。
 `L=5` 只用于块自助 CI（`B=2000`，`seed=20270104`，只报区间）。这是近似，不声称覆盖所有状态自相关。
 功效声明：N=40 下 5% 临界 rho 中位约 0.42（模拟，AR(1) φ=0.92 的 k、h=5 重叠 y）；rho≥0.10 只是必要条件，实际 PASS 需要 |rho|≳0.4。
 
-- **M1**：`rho = Spearman(k,y)`；上尾 `p1=(1+#{rho_null>=rho_obs})/(1+B_valid)`。
-- **M2**：事前固定阈值 **`k<=0.5` 为低 k 组**，其余为高 k 组；`Delta=mean(y_low)-mean(y_high)`；下尾 `p2=(1+#{Delta_null<=Delta_obs})/(1+B_valid)`。不使用正式段中位数。
+- **M1**：`rho = Spearman(k,y)`；上尾 `p1=(1+#{rho_null>=rho_obs})/(1+N)`（N=40 个全起点平移，含 s=0；故 p1 可达最小值 = 2/(N+1)=0.0488）。
+- **M2**：事前固定阈值 **`k<=0.5` 为低 k 组**，其余为高 k 组；`Delta=mean(y_low)-mean(y_high)`；下尾 `p2=(1+#{Delta_null<=Delta_obs})/(1+N)`（同全起点枚举；任一组在平移后为空则该复本不计入分母，分母为有效平移数+1）。不使用正式段中位数。
 - 任一组为空：M2 不可判，不能进入“通过”，按完整规则落“无结论”；不得改分组阈值。
 - 另报成对非重叠块 bootstrap 的 95% percentile CI：`L=5,B=2000`，同 seed。其尾比例只作描述，**不是零假设 p**。
 - 冻结前修订（2026-12-31T13:25Z b823）：零分布由块边界 8 起点改为**全起点精确枚举**（P0 级口径修正，冻结前完成）；阈值、N、L、seed、特征、标签均未改。

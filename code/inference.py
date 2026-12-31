@@ -127,7 +127,12 @@ def exact_circular_shift_null(x: Sequence[float], y: Sequence[float], statistic)
     与 circular_block_shift_null 的区别：起点取 0..n-1 全部 n 个位置，而不是只取块边界
     {0, L, 2L, ...}。后者在 n=40, L=5 时只有 8 个不同平移，p 的理论下限约 0.126，
     使 p<=0.05 的判据永远无法达成（见 code/p1_null_audit.py）。
-    这里的 +1 校正 p 下限 = 1/(n+1)，n=40 时 0.0244。
+
+    注意（reachable floor）：null 列表包含 s=0 的恒等平移，其统计量恒等于 observed，
+    所以 #{null >= obs} 至少为 1；配合 upper_tail_p/lower_tail_p 的 +1 校正，
+    p 的可达最小值 = (1+1)/(1+n) = 2/(n+1)，n=40 时 0.0488（不是 1/(n+1)）。
+    这等价于一个名义 5% 下的保守检验（实际水平≈1/n=0.025）：
+    p1<=0.05 仅当 observed 严格大于其余 n-1 个平移值；并列最大则 p=3/(n+1)=0.0732。
     """
     if len(x) != len(y) or len(x) < 2:
         raise ValueError("x/y 必须等长至少 2")
@@ -146,4 +151,5 @@ def exact_circular_shift_null(x: Sequence[float], y: Sequence[float], statistic)
     return {"observed": observed, "null": null, "n": n,
             "method": "exact_circular_shift_all_origins",
             "n_shift_origins": n, "distinct_null_values": len({round(v, 12) for v in null}),
-            "p_floor": 1.0 / (n + 1)}
+            "identity_shift_included": True,
+            "p_floor": 2.0 / (n + 1)}
