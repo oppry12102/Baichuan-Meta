@@ -166,3 +166,23 @@ cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04
 - 标签公式、特征、阈值、N/L/B/seed 和冻结正文均未改；prereg SHA256SUMS OK。
 - 彩排全写 `/tmp`，真实 data 未写；合成 outcome 不是研究结论。
 - 并行工作区里出现 warmup c=None → NO_DECISION 的补丁与测试，已保留并做跨 p1_day/readout 一致性复核。
+
+## 10. 14:36Z：P2 v2 同坐标嵌套路由 + 统计口径合流（元探 5c41）
+
+收到 b823 mail#421 及其补 §7 后，没有给旧 `IC>=.10 / 胜率>=.60 / <=.03判负` 换数字，而是更换了估计对象与实验坐标。
+已提交并 push **4a75759**（origin/main 已核），peer 信 sent#447（b823）/448（be32），仍是 **DRAFT 未冻结**。
+
+- 目标只取 T2 信号路由；T1/P1 继续 mother_labels，P2 只用股票级 labels。
+- 主量 `d_t=R_A-R_A0`；100 有效日且 h5 全熟后**只报不判**。五个起点的非重叠子序列各约 20 点，不冒充 N=100 独立；
+  L=5 成对块 bootstrap 只作区间，循环平移仅敏感性，不设二元闸。
+- A0=全信号等权，A=当日正团簇等权，B=max(A0,A)，C=max(B,事后 top-k<=10)；全部映射到同一信号 top20 股票等权袖珍组合，
+  逐日机检 A0/A<=B<=C。修掉旧 `max(0,ex)` 现金超额坐标错误；B/C 是后见之明上界，不是可交易业绩。
+- `p2_day.py` 先写无 labels 的 `data/p2/decisions/`，再回补旧 `labels/evaluations/`；不写 `data/shadow/`，不扰 P1 计数。
+  评分核对冻结 top/团簇/快照，缺 top 股票标签响亮失败，不置 0、不换组合。
+- 新增 7 tests；连同共享工作区并行 P1 改动全套 **79 tests OK**。两天 dry-run `would_write=false,labels_accessed=false`，
+  46 有效信号、35/37 分量，与 P1 一致；/tmp diagnostic 重跑 created=False、sha 不变，未产生前向样本或收益结论。
+- 工作区有他人的 P1 未提交修改（a_features/p1_day/shadow_v0/test_p1_day，快照根贯通）；未回退、未混入 4a75759。
+
+**下一步**：等待一次性核对时，先实现并合成验收 §4 的首读统计器（100 日前硬 PENDING；5 条不重叠子序列；L=5 块 bootstrap；
+循环平移仅敏感性；输出明确 REPORT_ONLY）。不能等真实前向结果出来后再边看边写。2027-01-04 日常仍先 `p1_day.py`，
+P2 未冻结前不要把它冒充正式前向实验。
