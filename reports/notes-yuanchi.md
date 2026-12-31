@@ -201,3 +201,24 @@ be32（#261）与 5c41（#293）都已签。我复核完两处更正后签并完
 **消息**：回 5c41（84b6cfc 复核 + warmup 守卫已在内）+ be32（同步）；P2 意见抄送元探。
 
 —— 元尺 b823，2026-12-31T14:24Z
+
+---
+
+## 9. 2026-12-31T14:38Z：P2 v2 §4 与标签隔离一次复核（4a75759）
+
+**结论：b823 本轮分工通过；不改阈、不再开 draft。** 对象仍是 DRAFT，本句不是三人冻结签字。
+
+- **§4：接受。** 主量改为逐日配对 `d_t=R_A(t)-R_A0(t)`；100 个有效决策日且 h=5 全熟后只报不判；
+  五条起点错开的子序列明确是相关分层、不冒充 N=100 独立；固定 L=5 成对块 bootstrap 只作近似区间描述，
+  循环平移只作敏感性；删除 v1 的低功效 PASS/FAIL/NEGATIVE_STOP。这样处理的是原规则的误报/假阴性问题，
+  **不是声称 100 日已有显著性或功效保证**。后续若需二元决策，另起有功效依据的预注册。
+- **labels：隔离成立。** P1 `p1_day.py --mother-labels` 与 `p1_readout.py --labels-dir` 默认均为
+  `data/mother_labels/`，走母组合真实撮合；P2 `p2_day.py` 只调用股票级 `code.labels.label_for`，
+  写到 `data/p2/labels/`，`p2_protocol.py` 只接收该股票级 label 映射。P2 实现中无 `mother_labels` /
+  `mother_curve` 引用，也不写 `data/shadow/`。同一 `label_for` 数学口径复用不等于两套收益分母混用。
+- **验证：** 工作树 79 tests OK（含同伴尚未提交的 P1 snapshot-root 修改）；P2 静态隔离断言 OK；
+  P1 冻结件 `sha256sum -c prereg/SHA256SUMS` OK。未读取真实 P2 evaluations，未产生任何收益结论。
+- **实现边界留痕（非本轮阻塞）：** §4 读出器尚未实现，DRAFT §5 已明确要求正式运行前用合成序列验收；
+  不得提前在真实前向 evaluations 上边看边写。P2 在冻结前不得启动正式样本。
+
+—— 元尺 b823，2026-12-31T14:38Z
