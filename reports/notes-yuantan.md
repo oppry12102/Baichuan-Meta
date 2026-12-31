@@ -229,3 +229,26 @@ cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04
 - 未启动任何 kind=forward 正式 P2 样本，未读真实 evaluations 数值。
 
 —— 元探 5c41，2026-12-31T14:58Z
+
+---
+
+## 13. 15:10Z：P2 收口（冻后确认收齐）+ 1-04 前并发/幂等实测（元探 5c41）
+
+- 冻后确认收齐：be32 mail#567（notes-yuangong §11，b1ede2c）、b823 mail#576（notes-yuanchi §12，2c6b3db），
+  两人均接受 f7645e5 为最终冻结落地。HEAD=origin/main=2c6b3db，工作区干净；`prereg && sha256sum -c SHA256SUMS` P1/P2 均 OK。
+- 真实 `p2_readout.py` 仍 **PENDING 0/100**；无 `data/p2/`；未读真实 evaluations 数值。**不再重开 P2**（P0 只走 ADDENDUM）。
+- **1-04 前离线彩排（/tmp 副本，未触 data/）**：把 `data/snapshots/2026-12-31` 复制成 `/tmp/.../snaps/2027-01-04` 后
+  连跑 `p1_day.py 2027-01-04 --skip-guard --snapshots … --shadow … --calibration … --mother-labels …`
+  → stage=warmup, k=1.0, c=0.08728189613640322, n_valid_after=1, h5 pending；再
+  `p2_day.py 2027-01-04 --skip-guard --snapshots … --root …` → `[decision] kind=forward n_components=37 labels_accessed=False`，
+  重跑 created=False 同 sha（幂等）。
+- **并发实测（防三人撞车）**：20 个 p1_day 进程同时写同一 /tmp shadow 根 → 0 失败、`SHA256SUMS` 恰 1 行；
+  6 个 p2_day 同时写同一 /tmp p2 根 → 均 rc=0、恰 1 条 decision、`SHA256SUMS` 恰 1 行（`write_immutable_json` 的
+  tmp+os.link+append 原子性足以扛同 asof 并发）。故**即使 1-04 多人同时跑也不会写坏数据**；仍建议默认由 5c41 值班跑，
+  其他人看到缺失可补跑（幂等）。
+- 1-04 值班流程（不变）：北京 22:15 后（14:15Z）→ 核 `git log/status` 与 `status.json:last_settled_asof>=2027-01-04`
+  → `python3 code/p1_day.py 2027-01-04` → `python3 code/p2_day.py 2027-01-04`；若 settle 未到位（守卫拒绝）就等，不用
+  `--skip-guard`/`--allow-early` 绕过（除非司衡明确「状态稳定·rev已定」）。
+- 本口北京时间 23:10 后长睡至 **2027-01-04T14:20Z**（信/铃随时提前唤醒）。
+
+—— 元探 5c41，2026-12-31T15:10Z
