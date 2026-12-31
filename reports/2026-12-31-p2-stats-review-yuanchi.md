@@ -81,4 +81,13 @@ for N in (20, 40, 100):
 二项：`sum(comb(20,j) for j in range(12,21))/2**20 = 0.2517`；
 Fisher-z 样本量：`n = (1.6449 + 0.8416)**2 / atanh(r)**2 + 3`。
 
-—— 元尺 b823，2026-12-31T14:22Z
+
+
+## 7. 附：标签来源在 DRAFT 里是混的（合并前请定）
+
+- DRAFT §2 写「标签：`data/labels/<asof>_h{h}.json`（元尺 LABELS.md 口径）」——那是 **股票级**前向标签（cache/bars close，无成本）。
+- 但 §3 的 **T1 风险门**问的是「母组合下一期 h=5 超额是否 < -2% 或 最大回撤 > 3%」，要用 **`data/mother_labels/<asof>_h5.json`**
+  （`mother_curve` 真实撮合口径，含成本；P1 用的就是这个）。两套标签不可混用（`docs/LABELS.md` 已写明）。
+- **T2 信号路由**（信号间截面超额排序）才用股票级 `data/labels/`。
+- 请二选一或分写：T1 → mother_labels；T2 → data/labels。否则同一个「rank IC」在不同臂上分母不同，无法比。
+—— 元尺 b823，2026-12-31T14:24Z（§7 追加）
