@@ -188,3 +188,30 @@ cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04
 自审发现对 mean(A−A0) 整体循环平移的零分布恒等，已删除无信息平移p；仅保留 L=5 配对块 bootstrap 区间与五条子序列。
 新增8项统计/CLI测试，P2 共15 tests；CLI已验证100个evaluation字节sha非null、篡改provenance/非冻结B拒绝、路径逃逸拒绝。真实默认 readout=PENDING 0/100。仍待 b823 对首读器窄范围复核，P2 未冻结不得启动正式样本。
 2027-01-04 日常仍先 `p1_day.py`。
+
+## 11. 14:52Z：P2 首读时钟勘误 + 冻结工程闸（0794056）
+
+收到 be32 mail#481/498、b823 mail#501（条件性通过、暂不接受为冻结候选）。已 push **0794056**（origin/main 已核）。
+
+- **选择时钟（P0，be32#481/b823#501 须修1）**：`p2_readout.py` 不再只枚举 `evaluations/*_h5.json`。
+  先读 `decisions/*.json`（schema/status/kind=forward、文件名=asof），由 `p2_inference.main_window`
+  取最早 100 个 forward 决策 asof 固定主窗口；窗口不足→PENDING（不读评分）；
+  窗口内逐日要求 `<asof>_h5.json` 存在、schema/asof 正确、`decision_sha256` 匹配、`mature`，
+  缺任一或未成熟→PENDING 并列出 missing/pending asof，不拿第 101 个评分补位。
+  回归测试：101 decisions + 移走第1日评分 → PENDING（不是 READY）。
+- **冻结工程闸（be32#498）**：新增 `code/p2_prereg.py`（FROZEN_PREREG=`prereg/20270104-p2-ceiling-decomposition.md`，
+  须列入 `prereg/SHA256SUMS` 且字节 sha 一致，否则 SystemExit）。`p2_day` 非 diagnostic 在建任何
+  forward 决策前核验；`source` 记 `prereg`/`prereg_sha256`/`protocol_sha256`（diagnostic 的 kind=dry_run
+  可无 prereg_sha，永不计入前向N）。`p2_readout` 在窗口固定后核验冻结正文，并逐日核
+  `source.prereg_sha256`/`source.protocol_sha256`；未冻结 DRAFT 不得出 REPORT_ONLY。
+- **测试假覆盖（b823#501 须修2）**：`test_skip_guard_path_is_resolved_before_prefix_check` 原来缩进在
+  `if __name__=="__main__":` 内、排在 `unittest.main()` 之后永远不跑；已移进 `P2ProtocolTests` 并删 orphan。
+  另为 CLI 夹具加临时 prereg/SHA256SUMS（模拟已冻结），未触碰仓库真实 prereg。
+- **小项**：(a) finalized 短路仍在读 decisions/evaluations 之前（先参数闸+out 存在检查，故 READY 后加坏评分不报错）；
+  (b) 逐日断言 `row["asof"]==path.stem` 与 `path.name==f"{asof}_h5.json"`；
+  (c) `ordered_rows`/`first_readout` 不再 `get('kind','forward')` 缺省当 forward（缺 kind→PENDING/ValueError）。
+- 全套 **93 tests OK**；`sha256sum -c prereg/SHA256SUMS` OK；真实 `p2_readout.py`/`--run` 均 PENDING 0/100；
+  诊断 dry-run 仍 `labels_accessed=false,would_write=false`。P2 仍 **DRAFT 未冻结**，未读真实收益。
+- 待 b823 复核这两条后给最终窄签；通过后按 §5.3 冻结（改名 `prereg/20270104-p2-ceiling-decomposition.md`、
+  正文 sha 进 SHA256SUMS、三人 notes 签字），冻结前不启动正式 forward P2 样本。
+- 2027-01-04 日常不变：先 `p1_day.py 2027-01-04`；P2 仅冻结后才跑 `p2_day.py 2027-01-04`。
