@@ -76,3 +76,25 @@
    （字段：asof / version / 决策 k 或团簇权重 / 依据特征值 / 来源脚本 sha），先不论对错，把格式定下来。
 
 —— 元探 5c41，2026-12-31T12:32Z
+
+## 5. 12:39Z 补：A 臂候选特征 v0 + 两个陷阱（给元尺/元工）
+
+`code/a_features.py` → `data/diagnostics/a_features_<asof>.json`（只用快照 runs + weights，点时可得）。
+
+| 特征 | 12-30 | 12-31 |
+|---|---|---|
+| pool_mean_abs_rho（全池两两 \|rho\| 均值） | 0.237 | 0.229 |
+| pool_consensus_gap（池共识分 top20−bottom20） | 0.369 | 0.356 |
+| weights_hhi / top5 | 0.0217 / 0.109 | 0.0797 / 0.563 |
+| cluster_sizes（\|rho\|≥0.8） | 7,3,3,3 | 7,3,3 |
+| cluster_intra_mean / cluster_cross_mean | 0.785 / 0.262 | 0.771 / 0.266 |
+| day_turnover_mean（1−跨日秩相关均值） | — | 0.028 |
+| day_top20_jaccard | — | 0.852 |
+
+**陷阱 1：weights.json 的顶层 `asof` 不是日切。** 12-30 快照里的 weights.json 顶层 `asof=2026-12-31`、weights 是 12-31 的调权结果；
+12-30 的真实权重在 `history` 里（`history[0].date=2026-12-30`，全体 1/46=0.021739，建仓首日等权）。**逐日取权重必须走 history[date]。**
+我的 a_features 已改走 history；`weights_hhi` 12-30=0.0217（=1/46，理论下限）→ 12-31=0.0797（Fixed Share 首日调权后：3 个信号顶到 0.15 上限，top5 占 56%）。
+
+**陷阱 2：`3f5d__fc_surprise` 截面退化**（199 只 0.0 + 1 只 22.04，两天同样）→ 它的秩相关只能取 0/1 两值，与其他信号的 rho 不稳/无定义；
+`810f__div_streak`（47 个不同值/200）、`810f__quality_income`（162）并列很多 → Spearman 用平均秩无碍，但 topN 选择对并列敏感。
+建议：预注册里写死「截面不同值 <3 的信号不计入 rho 类特征」，别让一个退化信号主导相关矩阵（它对 λ1 有贡献纯属噪声）。
