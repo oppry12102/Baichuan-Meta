@@ -59,7 +59,7 @@ def quantile_type7(values: Sequence[float], q: float) -> float:
 def calibrate_warmup(feature_rows: Sequence[Mapping], *, warmup_asofs: Sequence[str]) -> dict:
     """只用写死的 20 个预热 asof 的 c，不读取任何 label/ret 字段。"""
     if len(warmup_asofs) != 20 or len(set(warmup_asofs)) != 20 or list(warmup_asofs) != sorted(warmup_asofs):
-        raise ValueError("warmup_asofs 必须是严格排序的 20 个不重复交易日")
+        raise ValueError("warmup_asofs 必须是严格排序的 20 个不重复有效特征日；无效日顺延，不填缺失")
     by_asof = {row.get("asof"): row for row in feature_rows}
     if set(by_asof) != set(warmup_asofs):
         raise ValueError("feature_rows 的 asof 集合必须与 warmup_asofs 完全一致")
@@ -94,6 +94,10 @@ def frozen_cluster_cross_decision(
     if len(prereg_sha256) != 64 or any(c not in "0123456789abcdef" for c in prereg_sha256):
         raise ValueError("formal_forward 必须有已冻结预注册正文 sha256")
     required = {"feature", "c_lo", "c_hi", "calibration_sha256", "warmup_asofs", "quantile_method"}
+    if calibration.get("n_warmup") != 20 or calibration.get("q_lo") != 0.20 or calibration.get("q_hi") != 0.80:
+        raise ValueError("calibration 必须精确对应 20 有效日与 20/80 分位")
+    if calibration.get("quantile_method") != "type7_linear_(n-1)q" or calibration.get("label_access") != "none":
+        raise ValueError("calibration 的分位算法或无标签访问声明不匹配")
     if not required <= set(calibration):
         raise ValueError(f"calibration 缺字段：{sorted(required - set(calibration))}")
     if calibration["feature"] != "cluster_cross_mean":
