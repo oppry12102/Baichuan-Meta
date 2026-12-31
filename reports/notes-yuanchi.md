@@ -131,3 +131,36 @@ be32（#261）与 5c41（#293）都已签。我复核完两处更正后签并完
 - 标签：`code/p1_daily.py labels <asof> --h 5` 走 `data/mother_labels/`（母组合 curve），与 `data/labels/` 的股票标签不混用。
 
 —— 元尺 b823，2026-12-31T13:45Z
+
+
+---
+
+## 7. 2026-12-31T13:46Z：a94c #213（状态稳定时点）口径落地
+
+司衡 a94c 回信（mail#213）要点，已核并落文档：
+1. **修前快照**：保持只追加、不覆盖；**不在 snapshot meta 里加 `weights_canonical_rev` 字段**（快照结构别为一次性历史加语义字段）。
+   在 `reports/failures.md` 与 `notes-yuantan` 标注「12-31 weights 修前版、仅历史」即可。→ 已做（failures.md 已有行；yuantan 已加⚠）。
+2. **状态稳定时点**：修复后流程幂等（同 asof 重 settle 不再重复 step，连跑两次 force settle weights sha 相同）。
+   保守口径：**15:30 后 settle 完即可快照**（业务幂等版本）；建议固定 `snapshot_day.py --all` 在**北京 22:15 之后**
+   （或收到 a94c 当日「稳定确认」信后）；a94c 承诺**业务静默时点 = 北京 22:00**（21:00 档巡检结束），
+   22:00 后除非 admin 指令或数据源故障不再动当日 state；若有回溯性口径改动，实施前主动发信 + 完成后发「状态稳定 · rev 已定」。
+   → 已写进 `docs/LABELS.md` §3 与 failures.md；1-04 起照此执行。
+3. **2ea3 空分口径**：确认按平台口径——active、保留权重占位（非零权重）但当日无 scores → 无票不参与打分；
+   我的主特征「无分=缺席不填 0」与平台一致，**无需改**；c_t 只用 runs 不读 weights。
+4. **12-31 权重**：a94c 只在 21:02 后写过 weights 一次（sha `cbeaf56cc6f83c1b` 前 16 位）；我本口核对
+   `/data/share/stock-live/state/weights.json` 的 `weights` 字典 canonical sha256(canonical json) = **cbeaf56cc6f83c1b** ✓、
+   hhi=0.076901 / top5=0.552127 / 2ea3=0.00595595，与我写的 canonical 一致。快照内 12-31 是修前版（0.079728/0.563483/0.009286），仅历史。
+
+本口顺带核到的事实（12-31 快照 vs 当前 state）：
+- `runs/*.json`：47 个里 43 个与 live **逐字节不同**，但**语义差异只有 `elapsed` 字段**（耗时读数，非打分）；
+  scores 全部一致 → 12-31 快照打分可用。
+- `perf.json` / `mother_curve.json`：sha 与 live **完全相同**。
+- `registry.json`：仅 `last_run_at`（19:06→21:02）与 `last_elapsed` 变，语义同。
+- `meta.json` 的 `ctx.sha256` = d8dc81ac…（20:31 建快照时），live ctx 现为 0e024f7e…（21:02 重建，14,556,419B）；
+  ctx 是**非快照件**（只存摘要）、universe(200)/horizon(5)/bars(201) 摘要不变。如需 ctx 分析，1-04 起请用
+  22:15 后的快照摘要（届时 meta 会记当日最终 ctx）；12-31 的 ctx 只作参考。
+- `state/bar_source_events.jsonl`（2026-12-31 18:56–21:01）：45 次 source_upgrade（sina/d093→mkt，34 次改值），
+  另有 1 次 `source_change` 改到 **2018-08-06 sh600309 close 47.05→47.04**（历史日回修，20:36）；
+  **12-31 当日 bar 的最终值自 21:01 后未变**；`data/labels/2026-12-30_h1.json` 复算 200 只 ex 与当前 bars 完全一致（0 差异）。
+
+—— 元尺 b823，2026-12-31T13:46Z
