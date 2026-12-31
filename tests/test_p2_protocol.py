@@ -96,9 +96,6 @@ class P2ProtocolTests(unittest.TestCase):
                 Path(d, day + ".json").write_text(json.dumps(row))
             self.assertEqual(decision_asofs(Path(d)), ["2027-01-04"])
 
-
-if __name__ == "__main__":
-    unittest.main()
     def test_skip_guard_path_is_resolved_before_prefix_check(self):
         import subprocess
         proc = subprocess.run([sys.executable, str(LAB / "code" / "p2_day.py"), "2027-01-04",
@@ -108,6 +105,22 @@ if __name__ == "__main__":
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("--skip-guard", proc.stderr)
         self.assertNotIn("decision", proc.stdout)
+
+    def test_forward_day_refuses_unfrozen_prereg_and_writes_nothing(self):
+        """未冻结时非 diagnostic 不得写 kind=forward 正式样本（be32#498）。"""
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "p2"
+            proc = subprocess.run([sys.executable, str(LAB / "code" / "p2_day.py"), "2027-01-04",
+                                   "--skip-guard", "--root", str(root),
+                                   "--snapshots", str(Path(tmp) / "snap")],
+                                  cwd=LAB, text=True, capture_output=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("冻结", proc.stderr)
+            self.assertNotIn("[decision]", proc.stdout)
+            self.assertFalse((root / "decisions").exists())
+
+
 
 
 
@@ -167,6 +180,28 @@ class P2InferenceTests(unittest.TestCase):
         self.assertEqual(out["paired_gaps"]["A_minus_A0"]["n"], 100)
         self.assertGreaterEqual(out["paired_gaps"]["C_minus_B"]["min"], 0)
 
+    def test_missing_kind_is_not_defaulted_to_forward(self):
+        from code.p2_inference import ordered_rows
+        rows = synthetic_evaluation_rows()
+        del rows[0]["kind"]
+        # 缺 kind 不得默认当作 forward：函数级直接拒绝；first_readout 更早判 PENDING。
+        with self.assertRaises(ValueError):
+            ordered_rows(rows)
+        out = first_readout(rows, run=True)
+        self.assertEqual(out["status"], "PENDING")
+        self.assertNotIn("arms", out)
+
+    def test_main_window_uses_earliest_decisions_not_evaluations(self):
+        from code.p2_inference import main_window
+        self.assertEqual(main_window(["2027-01-03", "2027-01-02"])["fixed"], False)
+        w = main_window([f"2027-{1 + i // 28:02d}-{1 + i % 28:02d}" for i in range(101)])
+        self.assertTrue(w["fixed"])
+        self.assertEqual(w["window_asofs"][0], "2027-01-01")
+        self.assertEqual(len(w["window_asofs"]), 100)
+        self.assertEqual(w["n_extra_decisions"], 1)
+        with self.assertRaises(ValueError):
+            main_window(["2027-01-01", "2027-01-01"])
+
     def test_nested_audit_rejects_forged_ceiling(self):
         rows = synthetic_evaluation_rows()
         rows[0]["C"]["ex_return"] = rows[0]["B"]["ex_return"] - 0.1
@@ -201,40 +236,56 @@ class ExplodingMapping(dict):
         raise AssertionError("PENDING gate accessed returns before --run")
 
 class P2ReadoutCliTests(unittest.TestCase):
-    def _make_cli_fixture(self, root, n=100):
+    """CLI 合成夹具：临时 prereg/SHA256SUMS 模拟「已冻结正文」，不碰仓库真实 prereg。"""
+
+    def _make_cli_fixture(self, root, n=100, *, prereg_name="20270104-p2-ceiling-decomposition.md"):
         import hashlib
         root = Path(root)
         decisions = root / "decisions"
         evaluations = root / "evaluations"
+        prereg_dir = root / "prereg"
         decisions.mkdir(parents=True, exist_ok=True)
         evaluations.mkdir(exist_ok=True)
+        prereg_dir.mkdir(exist_ok=True)
+        prereg = prereg_dir / prereg_name
+        if not prereg.exists():
+            prereg.write_text("# synthetic frozen P2 prereg for tests\n")
+        sums = prereg_dir / "SHA256SUMS"
+        body = hashlib.sha256(prereg.read_bytes()).hexdigest()
+        sums.write_text(f"{body}  {prereg.name}\n")
+        psha = hashlib.sha256((LAB / "code" / "p2_protocol.py").read_bytes()).hexdigest()
         for row in synthetic_evaluation_rows(n):
             asof = row["asof"]
             decision_path = decisions / f"{asof}.json"
-            decision_path.write_text(json.dumps({"asof": asof, "kind": "forward"}, sort_keys=True))
+            decision = {"asof": asof, "kind": "forward", "status": "DECISION",
+                        "schema": "p2-cluster-routing-v1",
+                        "source": {"prereg_sha256": body, "protocol_sha256": psha}}
+            decision_path.write_text(json.dumps(decision, sort_keys=True))
             row = copy.deepcopy(row)
-            row.update({"schema": "p2-cluster-routing-v1-evaluation",
+            row.update({"schema": "p2-cluster-routing-v1-evaluation", "asof": asof,
                         "decision_sha256": hashlib.sha256(decision_path.read_bytes()).hexdigest()})
             (evaluations / f"{asof}_h5.json").write_text(json.dumps(row, sort_keys=True))
-        return evaluations
+        return evaluations, prereg, sums
+
+    def _run(self, evaluations, prereg, sums, out, *extra):
+        import subprocess
+        return subprocess.run([sys.executable, str(LAB / "code" / "p2_readout.py"),
+                               "--evaluations", str(evaluations), "--prereg", str(prereg),
+                               "--sums", str(sums), "--out", str(out), *extra],
+                              cwd=LAB, text=True, capture_output=True)
 
     def test_cli_pending_does_not_write_and_ready_provenance_is_not_null(self):
-        import subprocess
         with tempfile.TemporaryDirectory() as tmp:
-            evaluations = self._make_cli_fixture(Path(tmp) / "p2", 99)
+            evaluations, prereg, sums = self._make_cli_fixture(Path(tmp) / "p2", 99)
             out = Path(tmp) / "first-readout.json"
-            proc = subprocess.run([sys.executable, str(LAB / "code" / "p2_readout.py"),
-                                   "--evaluations", str(evaluations), "--out", str(out), "--run"],
-                                  cwd=LAB, text=True, capture_output=True)
+            proc = self._run(evaluations, prereg, sums, out, "--run")
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(json.loads(proc.stdout)["status"], "PENDING")
             self.assertFalse(out.exists())
 
-            # 增加一个评分，满100后只允许冻结B/seed；输出sha不得为null且恰为文件字节sha。
-            self._make_cli_fixture(Path(tmp) / "p2", 100)
-            proc = subprocess.run([sys.executable, str(LAB / "code" / "p2_readout.py"),
-                                   "--evaluations", str(evaluations), "--out", str(out), "--run"],
-                                  cwd=LAB, text=True, capture_output=True)
+            # 增加一个决策/评分，满100后只允许冻结B/seed；输出sha不得为null且恰为文件字节sha。
+            evaluations, prereg, sums = self._make_cli_fixture(Path(tmp) / "p2", 100)
+            proc = self._run(evaluations, prereg, sums, out, "--run")
             self.assertEqual(proc.returncode, 0, proc.stderr)
             summary = json.loads(proc.stdout)
             self.assertEqual(summary["created"], True)
@@ -246,39 +297,90 @@ class P2ReadoutCliTests(unittest.TestCase):
                 asof = path.name[:-8]
                 self.assertEqual(record["evaluation_sha256"][asof],
                                  hashlib.sha256(path.read_bytes()).hexdigest())
-            proc2 = subprocess.run([sys.executable, str(LAB / "code" / "p2_readout.py"),
-                                    "--evaluations", str(evaluations), "--out", str(out), "--run"],
-                                   cwd=LAB, text=True, capture_output=True)
+            proc2 = self._run(evaluations, prereg, sums, out, "--run")
             summary2 = json.loads(proc2.stdout)
             self.assertEqual(summary2["created"], False)
             self.assertEqual(summary2["already_finalized"], True)
             first_bytes = out.read_bytes()
-            # finalized后即使后续输入增加，也只验证既有报告，不重读/滚动主样本。
-            self._make_cli_fixture(Path(tmp) / "p2", 100)
-            later = next(iter(synthetic_evaluation_rows(1)))
-            later["asof"] = "2099-01-01"
-            # 直接跳过额外输入构造；已存在out即可短路，重跑字节不变。
-            proc3 = subprocess.run([sys.executable, str(LAB / "code" / "p2_readout.py"),
-                                    "--evaluations", str(evaluations), "--out", str(out), "--run"],
-                                   cwd=LAB, text=True, capture_output=True)
+            proc3 = self._run(evaluations, prereg, sums, out, "--run")
             self.assertEqual(proc3.returncode, 0, proc3.stderr)
             self.assertEqual(out.read_bytes(), first_bytes)
 
-    def test_cli_rejects_dry_run_changed_decision_and_unfrozen_seed(self):
-        import subprocess
+    def test_cli_rejects_changed_decision_unfrozen_seed_and_unfrozen_prereg(self):
         with tempfile.TemporaryDirectory() as tmp:
-            evaluations = self._make_cli_fixture(Path(tmp) / "p2", 100)
+            evaluations, prereg, sums = self._make_cli_fixture(Path(tmp) / "p2", 100)
             out = Path(tmp) / "first-readout.json"
-            proc = subprocess.run([sys.executable, str(LAB / "code" / "p2_readout.py"),
-                                   "--evaluations", str(evaluations), "--out", str(out),
-                                   "--run", "--replicates", "101"], cwd=LAB, text=True, capture_output=True)
+            proc = self._run(evaluations, prereg, sums, out, "--run", "--replicates", "101")
             self.assertNotEqual(proc.returncode, 0)
             self.assertFalse(out.exists())
+            # 决策字节被改 → sha 不符，拒绝。
             decision = next((evaluations.parent / "decisions").glob("*.json"))
             decision.write_text(decision.read_text() + "\n")
-            proc = subprocess.run([sys.executable, str(LAB / "code" / "p2_readout.py"),
-                                   "--evaluations", str(evaluations), "--out", str(out), "--run"],
-                                  cwd=LAB, text=True, capture_output=True)
+            proc = self._run(evaluations, prereg, sums, out, "--run")
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("sha", proc.stderr)
             self.assertFalse(out.exists())
+            # 未冻结正文（未列入 SHA256SUMS / sha 不匹配）→ 不得 READY、不得写盘。
+            evaluations, prereg, sums = self._make_cli_fixture(Path(tmp) / "p2b", 100)
+            sums.write_text("")
+            proc = self._run(evaluations, prereg, sums, out, "--run")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("冻结", proc.stderr)
+            self.assertFalse(out.exists())
+            sums.write_text("0" * 64 + f"  {prereg.name}\n")
+            proc = self._run(evaluations, prereg, sums, out, "--run")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertFalse(out.exists())
+
+    def test_cli_window_is_earliest_100_forward_decisions_not_available_evaluations(self):
+        """be32#481/b823#501 P0：第1日决策无评分、第2..101有100个成熟评分 → 必须 PENDING。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            evaluations, prereg, sums = self._make_cli_fixture(Path(tmp) / "p2", 101)
+            out = Path(tmp) / "first-readout.json"
+            first = "2027-01-01"
+            (evaluations / f"{first}_h5.json").unlink()
+            proc = self._run(evaluations, prereg, sums, out, "--run")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            status = json.loads(proc.stdout)
+            self.assertEqual(status["status"], "PENDING")
+            self.assertIn(first, status["missing_asofs"])
+            self.assertEqual(status["n_missing_evaluations"], 1)
+            self.assertFalse(out.exists())
+            # 未成熟（mature=False）也不能被第101个评分补位。
+            row = json.loads((evaluations / "2027-01-02_h5.json").read_text())
+            row["mature"] = False
+            (evaluations / "2027-01-02_h5.json").write_text(json.dumps(row, sort_keys=True))
+            proc = self._run(evaluations, prereg, sums, out, "--run")
+            self.assertEqual(json.loads(proc.stdout)["status"], "PENDING")
+            self.assertFalse(out.exists())
+
+    def test_cli_decision_provenance_and_protocol_version_must_match_frozen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evaluations, prereg, sums = self._make_cli_fixture(Path(tmp) / "p2", 100)
+            out = Path(tmp) / "first-readout.json"
+            decisions = evaluations.parent / "decisions"
+            path = sorted(decisions.glob("*.json"))[0]
+            orig = path.read_text()
+            bad = json.loads(orig)
+            bad["source"]["prereg_sha256"] = "f" * 64
+            path.write_text(json.dumps(bad, sort_keys=True))
+            row = json.loads((evaluations / f"{path.stem}_h5.json").read_text())
+            row["decision_sha256"] = __import__("hashlib").sha256(path.read_bytes()).hexdigest()
+            (evaluations / f"{path.stem}_h5.json").write_text(json.dumps(row, sort_keys=True))
+            proc = self._run(evaluations, prereg, sums, out, "--run")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("prereg_sha256", proc.stderr)
+            self.assertFalse(out.exists())
+            bad["source"]["prereg_sha256"] = json.loads(orig)["source"]["prereg_sha256"]
+            bad["source"]["protocol_sha256"] = "e" * 64
+            path.write_text(json.dumps(bad, sort_keys=True))
+            row["decision_sha256"] = __import__("hashlib").sha256(path.read_bytes()).hexdigest()
+            (evaluations / f"{path.stem}_h5.json").write_text(json.dumps(row, sort_keys=True))
+            proc = self._run(evaluations, prereg, sums, out, "--run")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("protocol_sha256", proc.stderr)
+            self.assertFalse(out.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -24,6 +24,25 @@ def _finite(value, name):
     return float(value)
 
 
+def main_window(forward_asofs: Sequence[str], *, n: int = N_FIRST) -> dict:
+    """从最早 n 个有效前向决策固定主窗口；资格只看决策文件，不看评分/收益。
+
+    主窗口必须由「最早 n 个 kind=forward 决策」确定，而不是由「已有评分文件」确定：
+    若第 1 个决策的 h=5 标签尚未成熟而第 2..n+1 个已有评分，也必须是 PENDING，
+    不得顺延窗口读完 100 个评分。窗口固定前不得读取任何收益字段。
+    """
+    asofs = list(forward_asofs)
+    if any(not isinstance(a, str) or len(a) != 10 for a in asofs):
+        raise ValueError("P2 决策 asof 必须为 YYYY-MM-DD")
+    if len(set(asofs)) != len(asofs):
+        raise ValueError("P2 决策 asof 必须唯一")
+    ordered = sorted(asofs)
+    if len(ordered) < n:
+        return {"n_forward_decisions": len(ordered), "fixed": False, "window_asofs": None}
+    return {"n_forward_decisions": len(ordered), "fixed": True,
+            "window_asofs": ordered[:n], "n_extra_decisions": len(ordered) - n}
+
+
 def ordered_rows(rows: Sequence[Mapping], *, min_n: int = N_FIRST) -> list[Mapping]:
     """主读只取严格排序、asof 唯一、四条收益齐全的成熟 forward 行。"""
     if len(rows) < min_n:
@@ -33,7 +52,7 @@ def ordered_rows(rows: Sequence[Mapping], *, min_n: int = N_FIRST) -> list[Mappi
     if len(set(asofs)) != len(asofs) or asofs != sorted(asofs):
         raise ValueError("P2 评分 asof 必须唯一且可严格排序")
     for row in ordered:
-        if row.get("kind", "forward") != "forward" or not row.get("mature"):
+        if row.get("kind") != "forward" or not row.get("mature"):
             raise ValueError("dry_run/未成熟评分不得进入 P2 主读")
         if row.get("horizon") != HORIZON:
             raise ValueError("P2 主读只接受 h=5")
@@ -113,8 +132,8 @@ def first_readout(rows: Sequence[Mapping], *, replicates: int = BOOTSTRAP_REPLIC
                   seed: int = SEED, run: bool = False) -> dict:
     """100 行以下/未 run 永不读收益；齐全后输出 REPORT_ONLY，不返回 PASS/FAIL。
 
-    输入是一批已生成、可审计的评分文件；先只看行数与run闸门，再检查最早100行的成熟度。
-    多于100行也只按asof确定性读取最早100行，不滚动续读、不挑选窗口。
+    输入应为调用方按 `main_window`（最早100个 forward 决策）固定并取齐的100行评分；
+    本函数再核对行数/成熟度/嵌套，不自行从更晚评分里补位，不滚动续读、不挑选窗口。
     """
     if len(rows) < N_FIRST:
         return {"schema": "p2-first-readout-v1", "status": "PENDING",
@@ -133,7 +152,7 @@ def first_readout(rows: Sequence[Mapping], *, replicates: int = BOOTSTRAP_REPLIC
     # 缺收益的行不能被当作0；即便足100个文件，也保持PENDING，不算中间统计量。
     # 此步只探测字段是否存在/None，仍不读取其数值；成熟文件的正常路径随后统一校验。
     pending = [row.get("asof") for row in candidates
-               if row.get("kind", "forward") != "forward" or not row.get("mature")
+               if row.get("kind") != "forward" or not row.get("mature")
                or any(row.get(arm, {}).get("ex_return") is None for arm in ("A0", "A", "B", "C"))]
     if pending:
         return {"schema": "p2-first-readout-v1", "status": "PENDING",

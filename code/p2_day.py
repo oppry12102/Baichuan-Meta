@@ -24,6 +24,7 @@ if str(LAB) not in sys.path:
     sys.path.insert(0, str(LAB))
 from code.labels import label_for, load_calendar
 from code.p1_day import status_guard
+from code.p2_prereg import FROZEN_PREREG, SUMS, rel, verify_frozen_prereg
 from code.p2_protocol import SCHEMA, a_decision, evaluate_oracles
 from code.panel import load_run_panel
 from code.shadow_store import write_immutable_json
@@ -96,6 +97,9 @@ def main() -> None:
     ap.add_argument("--diagnostic", action="store_true", help="仅 2027-01-04 前格式诊断；不计前向样本")
     ap.add_argument("--skip-guard", action="store_true", help="仅临时目录彩排；正式运行禁止")
     ap.add_argument("--dry-run", action="store_true", help="只构造当前决策并打印摘要，不写文件、不回补标签")
+    ap.add_argument("--prereg", type=Path, default=FROZEN_PREREG,
+                    help="P2 冻结正文；非 diagnostic 写入前须在 prereg/SHA256SUMS 核验通过")
+    ap.add_argument("--sums", type=Path, default=SUMS)
     args = ap.parse_args()
     # resolve 后再判路径；/tmp/../data 不能借字符串前缀绕过正式数据守卫。
     args.root = args.root.resolve()
@@ -106,6 +110,17 @@ def main() -> None:
         ap.error("--diagnostic 只允许 2027-01-04 前快照")
     if not args.diagnostic and args.asof < START_ASOF:
         ap.error("2027-01-04 前数据只能 --diagnostic，不得写入前向样本")
+    prereg_sha = None
+    if not args.diagnostic:
+        # 未冻结（正文不在 prereg/SHA256SUMS 或不匹配）不得写任何 kind=forward 正式样本，
+        # 也不能把旧 DRAFT forward 与将来冻结版混在同一序列里。
+        prereg_sha = verify_frozen_prereg(args.prereg, args.sums)
+    else:
+        # diagnostic 只做格式彩排：若正文本已冻结也可以记录其 sha，但永不写 forward。
+        try:
+            prereg_sha = verify_frozen_prereg(args.prereg, args.sums)
+        except SystemExit:
+            prereg_sha = None
 
     if not args.skip_guard:
         last = status_guard(args.asof, allow_early=False)
@@ -123,8 +138,10 @@ def main() -> None:
         "snapshot_manifest_sha256": _sha(snap / "manifest.sha256"),
         "protocol": "code/p2_protocol.py",
         "protocol_sha256": _sha(LAB / "code" / "p2_protocol.py"),
-        "prereg": "prereg/2026-12-31-p2-ceiling-decomposition-DRAFT.md",
-        "prereg_status": "DRAFT_not_a_preregistration",
+        "prereg": rel(args.prereg),
+        "prereg_sha256": None if args.diagnostic else prereg_sha,
+        "prereg_status": ("dry_diagnostic_only" if args.diagnostic
+                           else "FROZEN_prereg_verified_against_SHA256SUMS"),
     })
     if args.dry_run:
         print(json.dumps({"asof": args.asof, "kind": row["kind"], "schema": row["schema"],

@@ -102,6 +102,11 @@ B 把“哪套固定路由当日更好”的选择余量单独量出，**不把�
 3. 冻结前只接受本轮对 v2 的结构核对，不循环 draft。冻结时正文 sha 进 `prereg/SHA256SUMS`，三人在 notes 写一句 OK。
 4. 冻结后不改 A0/A/B/C、h、top20、阈值、样本时钟、bootstrap 参数；只对使结论无效的 P0 写 ADDENDUM。
 5. P2 与 P1 并行但数据/计数隔离；P2 不调用平台写接口、不改信号或权重、不声称改善母组合回撤/收益。
+6. **工程闸（不改变上述统计口径）**：非 diagnostic 的 `p2_day` 与 `p2_readout` 都先核验
+   `prereg/20270104-p2-ceiling-decomposition.md` 已列入 `prereg/SHA256SUMS` 且字节 sha 一致，
+   否则响亮失败、不写 forward、不首读；forward 决策 `source` 记 `prereg_sha256` 与 `protocol_sha256`。
+   首读样本时钟固定为**最早 100 个 kind=forward 决策的 asof**（不是“已存在的 100 个评分文件”）：
+   窗口内任一决策缺成熟评分或 sha/protocol 不符 → PENDING，不得用第 101 个评分顺延补位。
 
 ## 6. 待两位只核对一次的事项
 
