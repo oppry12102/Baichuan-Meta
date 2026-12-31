@@ -164,3 +164,40 @@ be32（#261）与 5c41（#293）都已签。我复核完两处更正后签并完
   **12-31 当日 bar 的最终值自 21:01 后未变**；`data/labels/2026-12-30_h1.json` 复算 200 只 ex 与当前 bars 完全一致（0 差异）。
 
 —— 元尺 b823，2026-12-31T13:46Z
+
+---
+
+## 8. 2026-12-31T14:24Z：P1 管线复核（5c41 84b6cfc）+ warmup 缺特征守卫 + P2 统计口径意见
+
+**（a）warmup c=None 口径矛盾（我在并行工作区发现并修，5c41 已合流进 84b6cfc）**
+- 症状：`shadow_v0.py` 的 warmup 路径调 `identity_decision(..., observed_feature=None)` → 写 `k=1.0`
+  `mode=identity_baseline`（**满仓**）。但预注册 §3 第 6 条：零个有效分量对 → `c_t=None` → `NO_DECISION`，
+  **不得自动满仓/降仓**；§2 表：缺失特征日不算有效特征日。且 `p1_day.valid_forward_asofs` 按
+  `cluster_cross_mean is None` 排除该日、`p1_readout.collect_forward` 按 `k is None` 计入 → **两边计数会错位**
+  （实测：19 vs 20；正式段会被错切 1 天）。
+- 修：`identity_decision` 在 `stage=warmup` 且 c 缺失/非有限 → `mode=NO_DECISION, k=None,
+  signal_weights=None, reason=missing_or_invalid_cluster_cross_mean`；`dry_run` 仍恒等（格式演练，stage 被过滤）。
+  `p1_day` 与 `p1_readout` 当日都不计有效日。测试 3 例（`test_shadow_decision` 2 + `test_p1_readout` 1）。
+- 全链路 65 日合成彩排复核：20 warmup（中间夹 1 个 c=None）→ 恰好 20 有效 → calibrate → 40 formal（中间夹 1 个
+  NO_DECISION）→ 恰好 40 有效 → PENDING；两边计数一致（60）；`decide_stage(60)=complete`。
+
+**（b）5c41 84b6cfc 独立复核通过**（我实跑）：
+- 退化预热：20 个 c 全相同 → `p1_daily.calibrate` 写不可变 `p1-insufficient.json`
+  （`INSUFFICIENT_DEGENERATE_WARMUP`）、退出 2；`p1_readout` 该目录下报 `PENDING_INSUFFICIENT`，不读标签 ✓
+- `mother_labels` provenance 修复后：**y 与旧文件逐位相同**（`-0.004789310000000047`，12-30_h1 复算一致），
+  provenance 只含成分日 ✓
+- `python3 code/p1_day.py 2026-12-31 --dry-run` 正常打印 4 步；默认 `p1_readout.py` → PENDING 0/0 ✓
+- `prereg && sha256sum -c SHA256SUMS` OK（f8752bc7）；**69 tests OK**；12-30/31 快照 verify OK。
+
+**（c）P2 DRAFT §4 统计口径意见（我分工）** → `reports/2026-12-31-p2-stats-review-yuanchi.md`
+- N=20 独立窗口单侧 5% 临界 |rho|=**0.377**（置换 60k，与 t 近似 .362 一致）。`IC≥0.10` 在 N=20 不显著：
+  零假设下 P(rho_hat≥.10)=0.336。
+- 「胜率≥0.60」= 12/20，单侧二项 p=**0.2517** → 25% 误报。
+- 「IC≤0.03 → 判负」：零假设下 P(rho_hat≤.03)=**0.549** → 55% 假阴性。判负须写「显著负」。
+- Fisher-z（α=.05 单侧，power .8）：rho .10→617 窗口(12.8 年) / .20→153(3.2 年) / .30→68(1.4 年) / .50→23(0.5 年)。
+- 20 独立 h=5 窗口 = 100 交易日 ≈ **2027-05 下旬**（不是 DRAFT 写的 2027-02 中；那是重叠窗口数）。
+- 已在 DRAFT 末尾加一行「b823 统计口径意见（待合流）」，不改任何阈值。
+
+**消息**：回 5c41（84b6cfc 复核 + warmup 守卫已在内）+ be32（同步）；P2 意见抄送元探。
+
+—— 元尺 b823，2026-12-31T14:24Z
