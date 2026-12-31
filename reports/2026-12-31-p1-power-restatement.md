@@ -61,3 +61,12 @@ be32 在 c2a4808 更正了**可达最小 p**：`exact_circular_shift_null` 的 n
   必须走 `state/weights.json` 的 `history[date]` 或按幂等修正后的 canonical。
 - `data/shadow/2026-12-30.json`/`2026-12-31.json` 是 dry_run 旧格式（features 里没有 weights_hhi/top5），
   **没有用到 0.0797/0.5635**，无需加注。
+
+## 5. 一处命名噪声（不改代码，只记）
+
+`adjudicate_formal` 的签名仍保留 `null_replicates: int = 10000`，输出 JSON 也仍写
+`"null_replicates": 10000`——但精确枚举已不使用任何随机次数，该字段**只是兼容旧调用**，
+不参与计算。裁决输出里同一层有 `M1.null_summary.n_shift_origins=40 / identity_shift_included=True /
+distinct_null_values / p_floor=0.0488`，读 `null_method=exact_circular_shift_all_origins_k_fixed_y`
+即可确认是穷举而非抽样。冻结前不为这个字段改 schema（避免冻结时点 churn）；
+若冻结后要清掉，只能走 P0/ADDENDUM 说明这是纯输出改名、不影响任何统计量。
