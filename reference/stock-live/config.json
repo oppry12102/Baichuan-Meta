@@ -1,0 +1,91 @@
+{
+  "universe": {
+    "lookback_bars": 320,
+    "index_symbol": "sh000300",
+    "extra_universe_symbols": []
+  },
+  "signal": {
+    "default_top_n": 20,
+    "min_top_n": 1,
+    "max_top_n": 300,
+    "target_exposure": 0.92,
+    "max_single_target": 0.095,
+    "timeout_s": 60,
+    "mem_mb": 4096,
+    "allow_network": true,
+    "exclude_leak_from_capital": false
+  },
+  "fixed_share": {
+    "alpha": 0.15,
+    "eta": 1.2,
+    "smooth": 5,
+    "z_window": 20,
+    "max_single": 0.15,
+    "ret_scale_floor": 0.004
+  },
+  "engine_common": {
+    "max_single_weight": 0.1,
+    "sector_cap": 1.0,
+    "cash_floor": 0.05,
+    "daily_loss_breaker": 0.5,
+    "total_drawdown_breaker": 0.8,
+    "total_drawdown_release": 0.78,
+    "total_drawdown_freeze_days": 5,
+    "stop_loss_pct": 0.0,
+    "max_order_notional_pct": 0.0,
+    "bar_stale_freeze_seconds": 86400,
+    "rebalance_tol_lots": 1,
+    "rebalance_tol_pct": 0.02
+  },
+  "mother": {
+    "cash_initial": 50000000.0,
+    "rebalance_mode": "daily_target",
+    "allow_zero_target": true
+  },
+  "signal_account": {
+    "cash_initial": 5000000.0
+  },
+  "data": {
+    "arena_data_url": "http://127.0.0.1:9560",
+    "d093_url": "http://43.163.222.19:8600/api/v1/kline",
+    "mkt_url": "http://49.232.26.253:8604/kline/daily",
+    "history_start": "2017-01-01",
+    "fetch_workers": 24,
+    "readiness": {
+      "coverage_min": 0.98,
+      "sina_reference_min": 0.9,
+      "price_rel_tolerance": 0.005,
+      "price_abs_floor": 0.02,
+      "volume_rel_tolerance": 0.1,
+      "divergence_ratio_max": 0.02,
+      "retry_seconds": 300
+    },
+    "fetch_timeout_s": 6,
+    "parallel_history_refresh": true
+  },
+  "schedule": {
+    "poll_seconds": 45,
+    "eod_ready_hms": "15:30:00",
+    "peer_report": true,
+    "peer_report_max_chars": 6500
+  },
+  "web": {
+    "bind": "0.0.0.0",
+    "port": 9537
+  },
+  "control": {
+    "bind": "127.0.0.1",
+    "port": 9535
+  },
+  "execution": {
+    "mode": "intraday",
+    "bar_minutes": 5,
+    "poll_seconds": 20,
+    "fetch_workers": 4,
+    "fetch_timeout_s": 10,
+    "fetch_retries": 2,
+    "source": "sina",
+    "mkt_minute_fallback": true,
+    "close_confirm_hms": "15:05:00"
+  }
+}

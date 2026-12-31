@@ -1,0 +1,72 @@
+{
+ "experiment": "ORIGIN-E4: two-stage pixel-only readout for hidden grounding (code row detection -> learned row classifier -> symbolic match + explicit tried-set state machine)",
+ "date_utc": "2026-12-31",
+ "preregistered_before_any_E4_result": true,
+ "reason": "E2 closed because three structures (pooled encoder, spatial head, text-conditioned match map) could not learn in-frame string matching in the pre-registered budget (closed-loop 4-9%). E2def names the untried structure: per-row classification + symbolic comparison with the instruction. E2e clean-split audit (docs/origin_e2e_split_audit_20261231.md) re-confirms row-crop 36-way accuracy 0.90 at policy resolution on unseen seeds.",
+ "bed": {
+  "class": "guibed.Grounding",
+  "mode": "hidden",
+  "near_dup": 1.0,
+  "popup": 0.0,
+  "n_menus": 4,
+  "telemetry": [
+   "teacher 100% closed loop",
+   "random-policy floor 8.7% (E0)"
+  ],
+  "student_input": "128x128 RGB (256 downsampled by 2, same as E2c) + task text string",
+  "scope_note": "popup/banner distractors OFF for E4 (deviation from E2c CFG popup=1.0, recorded before any E4 run): popup dismissal is a separate perception step the E2 string-matching failure does not depend on; E4 isolates the readout structure. Popups are left for a later amendment if E4 passes."
+ },
+ "arms": {
+  "A_full": "code detector (accent menubar -> dropdown -> 5 row crops) + CNN row classifier + symbolic match to instruction + explicit tried-set state machine",
+  "B_oracle_crops": "privileged true row boxes for crops, same CNN classifier and same symbolic match (detector ceiling)",
+  "C_oracle_labels": "privileged true labels for the 5 rows, code symbolic match and tried-set state machine (classifier ceiling)",
+  "D_legibility": "CNN 36-way label accuracy on held-out rows from unseen seeds, and detector row-alignment rate"
+ },
+ "seeds": {
+  "train_episodes": [
+   80000,
+   83999
+  ],
+  "eval_episodes": [
+   85000,
+   85299
+  ],
+  "disjoint_from_all_prior_origin_ranges": [
+   10000,
+   11999,
+   20000,
+   36999,
+   50000,
+   62499
+  ]
+ },
+ "budget": {
+  "e2c_reference": "3000 steps, batch 64, 2 seeds",
+  "e4_row_cnn": "1500 steps, batch 128, AdamW lr 1e-3 cosine, 2 seeds (3107, 3108)",
+  "closed_loop_eval": "300 episodes per arm per seed, max 24 steps (bed default)"
+ },
+ "primary": "closed-loop success rate on 300 unseen episodes (A_full primary; B/C as ceilings)",
+ "predictions": [
+  "A_full <= B_oracle_crops <= C_oracle_labels (monotone ceilings); any inversion is a bug or a detector side-effect to report",
+  "A_full >= 0.60 (the E2 validity floor): two-stage structure fixes the perception floor",
+  "if A_full <= 0.20 while C >= 0.60: bottleneck is the learned row classifier; if C <= 0.20: bottleneck is the symbolic match/state machine, not perception"
+ ],
+ "decision": [
+  "A_full >= 0.60 => the E2 grounding floor is a structure problem, not a 'no structure works' result; open the E2 mechanism arms (BC-history / +persistent memory / +local consequence) on top of the two-stage readout, with a new pre-registration",
+  "0.20 < A_full < 0.60 => partial; report per-stage attribution (detector alignment, row accuracy, click row hit), next step is the failing stage only, new pre-registration",
+  "A_full <= 0.20 => two-stage does not rescue the bed; record negative and stop the E2/E4 line on this bed"
+ ],
+ "scope": "One programmatic bed, 36 open labels, fixed font (size 11 native, 5px at policy resolution), 5 rows per dropdown, one task family (hidden grounding). Does not claim real GUI or open-vocabulary OCR.",
+ "definitions": {
+  "detector_success": "detected 5 row crops whose centre falls inside the true row box for all 5 rows",
+  "row_classifier_accuracy": "top-1 36-way accuracy of the CNN on held-out detected crops whose alignment is correct",
+  "tried_set": "set of detected menu click-centres already tried; code state, reset per episode (no learned memory)"
+ },
+ "amendment_1": {
+  "date_utc": "2026-12-31T12:25Z",
+  "before_any_closed_loop_result": true,
+  "what": "row crop geometry frozen to half-res 8x60 (= native 16x120, same as E2e ROW_H/ROW_W) and read from x=dx0+4 (inside dropdown), 5 rows from ink-band centres with closest-pair merge / even fallback.",
+  "why": "first smoke (train 40 episodes, 50 steps, crop 16x72) gave ~3% held-out row accuracy because the crop rows were mis-centred/too tall; a 2000-episode/1500-step diagnostic with the frozen geometry reached 98.4% held-out top-1 on 300 unseen episodes (seeds 85000..85299). Diagnostic only; no closed-loop E4 number existed at amendment time.",
+  "evidence": "logs/e4_twostage.log (killed run, 0 closed-loop numbers written)"
+ }
+}

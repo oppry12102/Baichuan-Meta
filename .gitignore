@@ -1,0 +1,14 @@
+# 私有/运行态：不入库
+ops/
+data/
+__pycache__/
+*.pyc
+.DS_Store
+
+# 大文件不要入库
+*.db
+*.sqlite
+*.parquet
+*.npz
+*.pkl
+*.tar.gz
