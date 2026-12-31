@@ -138,7 +138,8 @@ def main():
         print("[state] 20 预热 + 40 正式有效日已齐；本日不写影子决策，后续日属复核段")
         n_after = n_before
     else:
-        cmd = [sys.executable, "code/shadow_v0.py", a.asof, "--stage", stage, "--out", a.shadow]
+        cmd = [sys.executable, "code/shadow_v0.py", a.asof, "--stage", stage,
+               "--out", a.shadow, "--snapshots", a.snapshots]
         if stage == "formal_forward":
             with open(PREREG, "rb") as f:
                 prereg_sha = hashlib.sha256(f.read()).hexdigest()

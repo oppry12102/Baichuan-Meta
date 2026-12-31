@@ -34,18 +34,20 @@ def main():
     ap.add_argument("--stage", choices=["dry_run", "warmup", "formal_forward"])
     ap.add_argument("--calibration")
     ap.add_argument("--prereg-sha256")
+    ap.add_argument("--snapshots", default=os.path.join(LAB, "data", "snapshots"),
+                    help="快照根目录；离线彩排/替代目录必须与 p1_day --snapshots 一致")
     ap.add_argument("--out", default=os.path.join(LAB, "data", "shadow"))
     args = ap.parse_args()
     stage = args.stage or ("dry_run" if args.kind == "dry_run" else "warmup")
     if stage == "formal_forward" and (not args.calibration or not args.prereg_sha256):
         ap.error("formal_forward 必须给 --calibration 与 --prereg-sha256")
 
-    snap = os.path.join(LAB, "data", "snapshots", args.asof)
+    snap = os.path.join(args.snapshots, args.asof)
     ok, msg = verify(snap)
     if not ok:
         raise SystemExit(f"快照校验失败：{msg}")
     manifest = os.path.join(snap, "manifest.sha256")
-    feats = compute_features(args.asof)
+    feats = compute_features(args.asof, snap_root=args.snapshots)
     sids = sorted({sid for component in feats["p1_feature_audit"]["components"] for sid in component})
     if not sids:
         raise SystemExit("无有效信号，拒绝伪造恒等决策")
@@ -68,7 +70,9 @@ def main():
             "script_sha256": hashlib.sha256(open(__file__, "rb").read()).hexdigest(),
             "feature_module": "code/p1_protocol.py",
             "feature_module_sha256": hashlib.sha256(open(os.path.join(LAB, "code", "p1_protocol.py"), "rb").read()).hexdigest(),
-            "snapshot": f"data/snapshots/{args.asof}/",
+            "snapshot": (f"data/snapshots/{args.asof}/"
+                         if os.path.abspath(args.snapshots) == os.path.abspath(os.path.join(LAB, "data", "snapshots"))
+                         else os.path.join(os.path.abspath(args.snapshots), args.asof) + "/"),
             "snapshot_manifest_sha256": hashlib.sha256(open(manifest, "rb").read()).hexdigest(),
         },
     }

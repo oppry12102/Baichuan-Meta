@@ -22,9 +22,12 @@ SNAP = os.path.join(LAB, "data", "snapshots")
 OUT = os.path.join(LAB, "data", "diagnostics")
 
 
-def load(asof):
-    d = os.path.join(SNAP, asof, "runs")
+def load(asof, snap_root=None):
+    root = snap_root or SNAP
+    d = os.path.join(root, asof, "runs")
     if not os.path.isdir(d):
+        if snap_root is not None:
+            raise FileNotFoundError(f"{d}: 指定快照根下无 runs，不回落到 live state")
         d = os.path.join("/data/share/stock-live/state", "runs", asof)
     out = {}
     for fn in sorted(os.listdir(d)):
@@ -35,12 +38,15 @@ def load(asof):
                 out[x["sid"]] = {k: float(v) for k, v in x["scores"].items()
                                  if k != "sh000300" and isinstance(v, (int, float))
                                  and not isinstance(v, bool)}
-    wp = os.path.join(SNAP, asof, "weights.json")
+    wp = os.path.join(root, asof, "weights.json")
     if not os.path.exists(wp):
-        wp = "/data/share/stock-live/state/weights.json"
+        if snap_root is not None:
+            wp = None
+        else:
+            wp = "/data/share/stock-live/state/weights.json"
     w = None
     try:
-        with open(wp) as f:
+        with open(wp) as f:  # wp 为 None 时 TypeError → w=None（自定义快照根不回落到 live）
             wj = json.load(f)
         for row in wj.get("history") or []:
             if row.get("date") == asof:
@@ -62,8 +68,8 @@ def rankmat(day):
     return R
 
 
-def features(asof, prev=None):
-    day, w = load(asof)
+def features(asof, prev=None, snap_root=None):
+    day, w = load(asof, snap_root)
     sids = sorted(day)
     R = rankmat(day)
     p1 = positive_component_feature(day, asof=asof)
@@ -104,7 +110,7 @@ def features(asof, prev=None):
 
     turn = jac = None
     if prev:
-        pd, _ = load(prev)
+        pd, _ = load(prev, snap_root)
         ts, js = [], []
         for s in sids:
             if s not in pd:

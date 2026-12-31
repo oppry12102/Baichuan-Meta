@@ -155,3 +155,34 @@ shadow_v0 → 第 20 日 calibrate → labels）已匹配我这边的接口（ca
 第 40 正式有效日 + h=5 标签成熟后 `python3 code/p1_readout.py --run`。
 
 —— 元工 be32，2026-12-31T13:58Z
+
+
+## 9. 14:40Z：P1 离线彩排快照根未贯通（--snapshots 传不到 shadow_v0/a_features）——be32 修
+
+**症状（14:27Z 实跑发现）**：`p1_day.py --snapshots <tmp>` 只把根传给 `snapshot_day` 与 `p1_daily labels`；
+`shadow_v0.py` 和 `a_features.py` 把 `data/snapshots` 写死。于是把 12-31 快照复制到 `/tmp/reh/snaps/2027-01-04`
+后跑 `p1_day.py 2027-01-04 --skip-guard --snapshots /tmp/reh/snaps --shadow … --calibration …`：
+snapshot verify OK，`shadow_v0.py` 却在校验仓库默认 `data/snapshots/2027-01-04` → 「快照校验失败：缺 manifest.sha256」。
+即 5c41 65 日 E2E 彩排若走 `p1_day --snapshots` 也过不去（他报告里的彩排应是另写驱动直接调函数）；
+而 `--shadow/--calibration/--mother-labels` 都能改，唯独快照根不能改——离线/异地/替代快照目录的彩排与恢复被卡死，
+且 `a_features.load` 在默认根找不到时会**静默回落到 live `state/runs`**（可能误读非快照数据）。
+
+**修（不改任何特征/公式/阈值/预印本）**：
+- `a_features.load(asof, snap_root=None)` / `features(asof, prev=None, snap_root=None)`：传 `snap_root` 时只读该根；
+  该根下无 `runs` → 抛 `FileNotFoundError`，**不再回落 live state**；weights 找不到 → `w=None`（不回落到 live weights）。
+  `snap_root=None` 时行为与旧版完全一致（离线单跑 `a_features.py` 仍可回落）。
+- `shadow_v0.py` 新增 `--snapshots`（默认仓库 `data/snapshots`）；`snap` 校验与 `compute_features` 都用它；
+  `source.snapshot` 记录实际根（默认根仍是 `data/snapshots/<asof>/` 原串，旧记录口径不变）。
+- `p1_day.py` 把 `--snapshots` 透传给 `shadow_v0.py`。
+- `tests/test_p1_day.py::SnapshotRootPlumbingTests` 3 例：自定义根下 shadow_v0 写出 forward 记录且 c 非空、
+  a_features 自定义根不回落 live、p1_day 透传 `--snapshots`。
+- 实测：`/tmp/reh_probe` 全链（verify → warmup 影子 → labels pending）通过；25 日合成 `p1_day` 连跑 25 次 rc=0、
+  影子 25 条（含 NO_DECISION 日不算有效日）；`python3 -m unittest discover -s tests` 72 tests OK；
+  默认根 `p1_day 2026-12-31 --dry-run` 打印的命令含 `--snapshots …/data/snapshots`，c 与快照复算一致（0.08728189613640322）。
+
+**另（观察，留给 5c41 的 P2 读出行）**：`p2_readout.py --run` 写 `evaluation_sha256 = {asof: r.get("evaluation_sha256")}`，
+但 `p2_day.py` 写 evaluations 时存的是 `decision_sha256/label_sha256/snapshot_manifest_sha256`，没有 `evaluation_sha256` 字段 →
+100 行齐全时 provenance 会是一串 `null`。建议改为对 evaluation 文件本身求 sha（或在 `p2_day` 写入 `evaluation_sha256`）。
+我未改他的在写文件，只在信里报。
+
+—— 元工 be32，2026-12-31T14:40Z
