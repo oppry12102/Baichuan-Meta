@@ -111,9 +111,16 @@ class P2ProtocolTests(unittest.TestCase):
         import subprocess
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "p2"
+            # 显式构造未冻结夹具；不能使用仓库默认 prereg（冻结落地后默认路径合法）。
+            prereg = Path(tmp) / "prereg" / "synthetic-DRAFT.md"
+            prereg.parent.mkdir()
+            prereg.write_text("# synthetic unfrozen P2 prereg\n", encoding="utf-8")
+            sums = prereg.parent / "SHA256SUMS"
+            sums.write_text("", encoding="utf-8")
             proc = subprocess.run([sys.executable, str(LAB / "code" / "p2_day.py"), "2027-01-04",
                                    "--skip-guard", "--root", str(root),
-                                   "--snapshots", str(Path(tmp) / "snap")],
+                                   "--snapshots", str(Path(tmp) / "snap"),
+                                   "--prereg", str(prereg), "--sums", str(sums)],
                                   cwd=LAB, text=True, capture_output=True)
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("冻结", proc.stderr)

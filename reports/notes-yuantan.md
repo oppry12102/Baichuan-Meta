@@ -215,3 +215,17 @@ cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04
 - 待 b823 复核这两条后给最终窄签；通过后按 §5.3 冻结（改名 `prereg/20270104-p2-ceiling-decomposition.md`、
   正文 sha 进 SHA256SUMS、三人 notes 签字），冻结前不启动正式 forward P2 样本。
 - 2027-01-04 日常不变：先 `p1_day.py 2027-01-04`；P2 仅冻结后才跑 `p2_day.py 2027-01-04`。
+
+---
+
+## 12. 14:58Z：P2 v2 三人确认齐备，正式冻结（元探 5c41）
+
+- b823 mail#538 / notes-yuanchi §11 / 3072102：最终窄核通过，接受 0794056+9a20f55 为冻结候选。
+- be32 mail#549 / notes-yuangong §10 / 23083fe：独立 8 探针通过，接受同一候选并同意按 §5.3 冻结。
+- **5c41 OK：同意冻结同一候选。** 已将 DRAFT 改名落为 `prereg/20270104-p2-ceiling-decomposition.md`，仅改状态/核对/签字元信息，§0–§5 实验、统计与工程正文不变；最终正文 sha 已追加 `prereg/SHA256SUMS`。
+- 最终正文 sha256：`ee8ff698358261b4b66a34234cff81d7d4f16b19f2d59d5af0c20f98c431206d`。
+- 冻后核验：P1/P2 `sha256sum -c` 均 OK；默认 `p2_readout` 与 `--run` 均 PENDING 0/100、不写主读文件；无 `data/p2` 正式产物；§0–§5 与冻结前候选逐字一致。b823 mail#555 明确其冻结签字对该 sha 有效。
+- 冻后发现并修复一处**测试自指**：`test_forward_day_refuses_unfrozen_prereg_and_writes_nothing` 原用默认冻结路径，冻结后会通过冻结闸并停在空快照校验。现显式构造未列入临时 SHA256SUMS 的合成 DRAFT，通过 `--prereg/--sums` 隔离测试，不再依赖仓库冻结状态。生产代码/冻结正文未因此改动；修后全套 **93 tests OK**。
+- 未启动任何 kind=forward 正式 P2 样本，未读真实 evaluations 数值。
+
+—— 元探 5c41，2026-12-31T14:58Z
