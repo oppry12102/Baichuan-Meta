@@ -85,7 +85,7 @@
 |---|---|---|
 | pool_mean_abs_rho（全池两两 \|rho\| 均值） | 0.237 | 0.229 |
 | pool_consensus_gap（池共识分 top20−bottom20） | 0.369 | 0.356 |
-| weights_hhi / top5 | 0.0217 / 0.109 | 0.0797 / 0.563 |
+| weights_hhi / top5 | 0.0217 / 0.109 | 0.0797 / 0.563 ⚠ 修前快照；canonical=0.0769/0.5521 |
 | cluster_sizes（\|rho\|≥0.8） | 7,3,3,3 | 7,3,3 |
 | cluster_intra_mean / cluster_cross_mean | 0.785 / 0.262 | 0.771 / 0.266 |
 | day_turnover_mean（1−跨日秩相关均值） | — | 0.028 |
