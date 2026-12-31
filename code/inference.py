@@ -119,3 +119,31 @@ def low_k_mean_difference(k: Sequence[float], y: Sequence[float], threshold: flo
     if not low or not high:
         return None, len(low), len(high)
     return math.fsum(low) / len(low) - math.fsum(high) / len(high), len(low), len(high)
+
+
+def exact_circular_shift_null(x: Sequence[float], y: Sequence[float], statistic) -> dict:
+    """穷举全部 n 个循环平移的精确零假设枚举（确定性，无随机抽样）。
+
+    与 circular_block_shift_null 的区别：起点取 0..n-1 全部 n 个位置，而不是只取块边界
+    {0, L, 2L, ...}。后者在 n=40, L=5 时只有 8 个不同平移，p 的理论下限约 0.126，
+    使 p<=0.05 的判据永远无法达成（见 code/p1_null_audit.py）。
+    这里的 +1 校正 p 下限 = 1/(n+1)，n=40 时 0.0244。
+    """
+    if len(x) != len(y) or len(x) < 2:
+        raise ValueError("x/y 必须等长至少 2")
+    observed = statistic(list(x), list(y))
+    if observed is None or not math.isfinite(observed):
+        raise ValueError("原始统计量未定义")
+    n = len(x)
+    null = []
+    for start in range(n):
+        indices = [(start + j) % n for j in range(n)]
+        value = statistic([x[i] for i in indices], list(y))
+        if value is not None and math.isfinite(value):
+            null.append(value)
+    if not null:
+        raise ValueError("所有零分布复本统计量均未定义")
+    return {"observed": observed, "null": null, "n": n,
+            "method": "exact_circular_shift_all_origins",
+            "n_shift_origins": n, "distinct_null_values": len({round(v, 12) for v in null}),
+            "p_floor": 1.0 / (n + 1)}

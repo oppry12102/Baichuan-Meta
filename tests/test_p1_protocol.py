@@ -91,6 +91,24 @@ class AdjudicationTests(unittest.TestCase):
         self.assertEqual(a["M2"]["low_k_threshold_frozen"], .5)
 
 
+class NullResolutionTests(unittest.TestCase):
+    def test_exact_circular_null_can_reach_pass_where_block_aligned_cannot(self):
+        from code.inference import exact_circular_shift_null, upper_tail_p, spearman
+        n = 40
+        k = [i / (n - 1) for i in range(n)]
+        y = [v for v in k]
+        r = exact_circular_shift_null(k, y, spearman)
+        self.assertEqual(r["n_shift_origins"], n)
+        self.assertEqual(r["p_floor"], 1 / (n + 1))
+        self.assertLessEqual(upper_tail_p(r), 0.05)
+        rows = [{"asof": ("2027-03-%02d" % (i + 1) if i < 31 else "2027-04-%02d" % (i - 30)),
+                 "k": k[i], "y": y[i], "label_asof": "2027-06-30"} for i in range(n)]
+        out = adjudicate_formal(rows, null_replicates=10, bootstrap_replicates=10)
+        self.assertEqual(out["M1"]["null_summary"]["n_shift_origins"], n)
+        self.assertLessEqual(out["M1"]["p_upper_null"], 0.05)
+        self.assertEqual(out["status"], "PASS_GATE_CANDIDATE_NOT_DEPLOYMENT")
+
+
 class ImmutableStoreTests(unittest.TestCase):
     def test_idempotent_and_tamper_refusal(self):
         with tempfile.TemporaryDirectory() as d:

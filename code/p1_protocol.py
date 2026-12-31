@@ -10,8 +10,8 @@ from typing import Mapping, Sequence
 
 from .panel import build_ranked_panel, pairwise_spearman
 from .inference import (
-    spearman, circular_block_shift_null, upper_tail_p, lower_tail_p,
-    low_k_mean_difference, block_bootstrap_spearman,
+    spearman, circular_block_shift_null, exact_circular_shift_null,
+    upper_tail_p, lower_tail_p, low_k_mean_difference, block_bootstrap_spearman,
 )
 
 FEATURE_SCHEMA = "p1-positive-component-signed-cross-v0"
@@ -171,9 +171,9 @@ def adjudicate_formal(rows: Sequence[Mapping], *, horizon: int = 5,
     if any(row["label_asof"] <= row["asof"] for row in ordered):
         raise ValueError("label_asof 必须晚于 decision asof")
 
-    m1_null = circular_block_shift_null(
-        k, y, spearman, block_length=block_length,
-        replicates=null_replicates, seed=seed)
+    # 零分布：穷举全部 n 个循环平移（精确枚举）。块边界 8 起点版本 p 下限≈0.126，
+    # 使 p<=0.05 永久不可达（code/p1_null_audit.py）。
+    m1_null = exact_circular_shift_null(k, y, spearman)
     rho = m1_null["observed"]
     p1 = upper_tail_p(m1_null)
     delta, n_low, n_high = low_k_mean_difference(k, y, LOW_K_THRESHOLD)
@@ -181,9 +181,7 @@ def adjudicate_formal(rows: Sequence[Mapping], *, horizon: int = 5,
     if delta is not None:
         def stat(k_shift, y_fixed):
             return low_k_mean_difference(k_shift, y_fixed, LOW_K_THRESHOLD)[0]
-        m2_null = circular_block_shift_null(
-            k, y, stat, block_length=block_length,
-            replicates=null_replicates, seed=seed)
+        m2_null = exact_circular_shift_null(k, y, stat)
         p2 = lower_tail_p(m2_null)
     boot = block_bootstrap_spearman(
         k, y, block_length=block_length,
@@ -201,14 +199,14 @@ def adjudicate_formal(rows: Sequence[Mapping], *, horizon: int = 5,
         "horizon": horizon, "block_length": block_length,
         "null_replicates": null_replicates, "seed": seed,
         "M1": {"rho": rho, "p_upper_null": p1,
-               "null_method": "circular_block_shift_k_fixed_y",
+               "null_method": "exact_circular_shift_all_origins_k_fixed_y",
                "null_summary": null_summary(m1_null),
                "bootstrap_percentile_ci_95": boot["percentile_ci_95"],
                "bootstrap_replicates": bootstrap_replicates,
                "bootstrap_tail_fraction_le_zero_descriptive_only": boot["bootstrap_tail_fraction_le_zero"]},
         "M2": {"low_k_threshold_frozen": LOW_K_THRESHOLD,
                "delta_low_minus_high": delta, "n_low": n_low, "n_high": n_high,
-               "p_lower_null": p2, "null_method": "circular_block_shift_k_fixed_y" if m2_null else None,
+               "p_lower_null": p2, "null_method": "exact_circular_shift_all_origins_k_fixed_y" if m2_null else None,
                "null_summary": null_summary(m2_null)},
         "decision_rule": "NEGATIVE_STOP priority; then PASS; all remaining INCONCLUSIVE",
         "scope": "预测/排序证据；不是降回撤、收益不损或成本后可上线的证明",

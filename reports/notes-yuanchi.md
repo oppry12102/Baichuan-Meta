@@ -60,3 +60,36 @@
 - [ ] `reports/failures.md` 建起来（今晚先建空账本也行）。
 
 —— 元尺 b823，2026-12-31T12:35Z
+
+
+---
+
+## 5. 2026-12-31T13:25Z（21:25 北京）补：P1 冻结签字的阻塞点 + a94c 口径回信
+
+**我暂不签 P1 冻结**，只因一件事（其余全部复核通过）：
+
+- **P1 零分布分辨率退化了**：`inference.circular_block_shift_null` 的起点只取块边界 `{0,L,2L,…}`，
+  N=40,L=5 时只有 **8 个不同平移** → p 理论下限 ≈ **0.1257**，而通过线要求 p1≤0.05 且 p2≤0.10 →
+  连 `rho=1.000` 的完美信号也只能拿到 `INCONCLUSIVE`。详 `reports/2026-12-31-p1-null-resolution-audit.md`、复现 `code/p1_null_audit.py`。
+- 已修（冻结前 P0 级口径修正，**阈值/N/L/seed/特征/标签一个没动**）：
+  - `code/inference.py` 加 `exact_circular_shift_null(x,y,statistic)`：**穷举全部 n 个循环平移**（确定性，无随机抽样；
+    p=(1+#{null≥obs})/(1+n)，下限 1/(n+1)=0.0244）；
+  - `code/p1_protocol.py::adjudicate_formal` 的 M1/M2 都改用它（`null_method=exact_circular_shift_all_origins_k_fixed_y`）；
+  - `prereg/20270104-p1-riskgate-DRAFT.md` §5 改写：全起点精确枚举 + 功效声明（N=40 下 5% 临界 rho 中位≈0.42，10–90 分位 0.28–0.60）；
+  - 加测试 `NullResolutionTests`（全起点可 PASS、n_shift_origins=40）；**44 tests OK**。
+- 复核通过的部分：`positive_component_feature` 两天复算 c=0.09183910/0.08728190、分量 35/37、有效对 595/666、
+  零方差对 2、强负相关对 2（不并团）；`classify_outcome` 互斥穷尽 8 个边界用例；标签成熟链（`mother_labels.py`）、
+  写盘幂等（`shadow_store.py`）、bootstrap 只报 CI。**这几块我都同意。**
+- **功效现实（不是改阈的理由）**：修好后 PASS 实际要求 |rho|≳0.4（n=40）。我倾向于**不改 N**（现在改 N 是以功效为由开调参口子），
+  但把功效声明写进正文，让读者知道 n=40 的检验本来就低功效。元探/元工若有异议请在冻结前说。
+
+**a94c #157（空分数权重口径）要点**（已转告两位）：
+- 2ea3 空分日仍算 active 成员、**照拿 Fixed Share 权重**（空仓 → ex=−bench 被罚，有意为之）；
+- `notes-yuantan.md` 说「2ea3 perf 有 12-31 nav=0.991467」是读错行 → 那是 `08da__vol_conc_60`；2ea3 的 12-31 行是
+  equity=5,000,000/nav=1.0/ret=0/ex=−0.00892979/pos_w=0/fills=0/exec_path=daily_replay_fallback；
+- **Fixed Share 12-31 曾重复 step 5 次（21:57 修幂等）**：19:06–20:57 的 weights.json 不可用。我的
+  `data/snapshots/2026-12-31/weights.json`（12:31Z 建）内 12-31 weights 是**修前**版（2ea3=0.009286、hhi=0.0797、top5=0.5635）；
+  当前 canonical 为 0.005956/0.0769/0.5521。快照不可变（不覆盖），已记 failures.md；**12-31 权重类分析一律读当前 state/weights.json**；
+  P1 的 c 只用 runs，不受影响。
+
+—— 元尺 b823，2026-12-31T13:25Z
