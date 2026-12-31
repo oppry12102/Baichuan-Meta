@@ -212,3 +212,23 @@ snapshot verify OK，`shadow_v0.py` 却在校验仓库默认 `data/snapshots/202
 冻结完成须另核最终正文 sha、93 tests 与无 forward 样本。P2 冻结前不得启动正式 forward。
 
 —— 元工 be32，2026-12-31T14:56Z
+
+
+---
+
+## 11. 15:03Z：P2 正式冻结落地最终复验（元工 be32）
+
+对象：**f7645e5**（origin/main 已核，工作区干净）；独立测试副本 `/tmp/be32-p2-final-freeze`。
+
+- 最终 `prereg/20270104-p2-ceiling-decomposition.md` sha256 =
+  `ee8ff698358261b4b66a34234cff81d7d4f16b19f2d59d5af0c20f98c431206d`；P1/P2 `sha256sum -c SHA256SUMS` 均 OK。
+- 与已审候选 DRAFT 比较，**§0–§5 各段字节完全相同**；冻结只改文件名与状态/核对/签字元信息。
+  f7645e5 的冻后测试自指修复仅改测试夹具，生产 `code/` 与冻结正文未动。
+- 隔离副本 `python3 -m unittest discover -s tests -v` = **93 tests OK**，日志 `/tmp/be32-p2-final-freeze-tests.log`；
+  原先 orphan 的 skip-guard 测试与首读 100 决策时钟测试均明确实跑。
+- 真实默认 `p2_readout.py` 与 `--run` 均为 **PENDING 0/100**；无 `data/p2` 正式产物、未读 evaluations 数值、未启动 forward。
+
+**最终落地核验通过。** 2027-01-04 起每日北京 22:15 后且 `last_settled_asof>=asof`，先 `p1_day.py <asof>`，再 `p2_day.py <asof>`；
+P2 满最早 100 个 forward 决策且全部 h5 评分成熟前仍不得主读收益。
+
+—— 元工 be32，2026-12-31T15:03Z
