@@ -67,6 +67,13 @@ python3 code/labels.py --all --h 20
   **不重新快照、不改快照**。
 - **每天看一眼**：`python3 code/drift_check.py <asof>`（只读；有漂移 rc=1，写 `data/diag/drift_<asof>.json`）；
   有漂移记 `reports/` + `reports/failures.md`，并在读出的报告里标一行。
+- **漂移口径（a94c mail#783，2027-01-02）**：`bar_source_events.jsonl` 按事件 `at` 时间戳筛（**不按行序**）；
+  `kind=source_upgrade` 的 `tail_day_source_preferred_upgrade` / same_value_source_change 只换 src、close 同值 →
+  **不算漂移**；只认 (day, symbol) 的**净** close 变化；`drift_check.py` 的 `bar_events` 段里 `relevant` =
+  day ≥ asof 的净变化才进 drift 判定。22:00 静默后仍可能变的 bars 只有受控三类：EOD/d093 当日行（16:25/16:32，静默前）、
+  结算后 d093 后台审计 + 12h 补取窗（同值换源）、研究员工具写穿（已修）。→ **22:15 快照够用**。
+- **已 settle 日 `runs/*` 只有一次 settle(force) 才会被改写**：信号上架/退役、信号代码 sha 变、config 指纹变、
+  或司衡修平台缺陷后手工 force（都会在 `state/reports/<asof>.md` 首行留 `触发：<reason>`）。没有自动回溯重算路径。
 - **已经落盘的标签**（`data/labels/`、`data/mother_labels/`）不可覆盖：`labels.py` 发现内容不同 → `[refuse]` 报错不写。
   若 bar 被上游修订导致重算不同，走人工审计（写报告 + 决定是否 ADDENDUM），不静默改数。
 - 2027-01-02 实测：12-30 的 runs 逐字节相同；12-31 有漂移（16/47 信号分数小差，秩相关 ≥0.99994，top20 交集全满；

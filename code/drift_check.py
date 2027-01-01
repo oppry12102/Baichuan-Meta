@@ -168,6 +168,70 @@ def compare_ctx(snap_dir, live_dir, asof):
             "live_size": os.path.getsize(live_ctx)}
 
 
+def _parse_at(s):
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(s))
+    except (TypeError, ValueError):
+        return None
+
+
+def compare_bar_events(snap_dir, src, asof):
+    """cache/bars 源事件审计（2027-01-02 按 a94c mail#783 口径）：
+    * 只按事件 `at` 时间戳筛「快照之后」，不按行序/日期前缀；
+    * kind=source_upgrade 的 tail_day_source_preferred_upgrade / same_value_source_change
+      只换 src 元数据、close/volume 同值 → **不算漂移**；
+    * 只认 (day, symbol) 的 **净** close 变化（同一格多次事件首尾比较，改回去不算）；
+    * 只对 day >= asof（快照日及之后 = 我们自己会用的日子）的净变化计入 drift。
+    """
+    sp = os.path.join(snap_dir, "meta.json")
+    ep = os.path.join(src, "state", "bar_source_events.jsonl")
+    if not (os.path.isfile(sp) and os.path.isfile(ep)):
+        return {"available": False}
+    meta = _load(sp)
+    created = meta.get("created_at_utc")
+    cut = _parse_at(str(created).replace("Z", "+00:00")) if created else None
+    rows = []
+    with open(ep, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                continue
+    after = []
+    for r in rows:
+        t = _parse_at(r.get("at"))
+        if t is not None and cut is not None and t > cut:
+            after.append(r)
+    kinds = {}
+    for r in after:
+        k = str(r.get("kind"))
+        kinds[k] = kinds.get(k, 0) + 1
+    cells = {}
+    for r in after:
+        cells.setdefault((str(r.get("day")), str(r.get("symbol"))), []).append(r)
+    net = []
+    for (day, sym), evs in sorted(cells.items()):
+        evs.sort(key=lambda r: str(r.get("at")))
+        c0, c1 = evs[0].get("previous_close"), evs[-1].get("close")
+        if c0 is None or c1 is None or c0 == c1:
+            continue
+        rel = abs(c1 / c0 - 1.0) if c0 else None
+        net.append({"day": day, "symbol": sym, "n_events": len(evs),
+                    "close_from": c0, "close_to": c1,
+                    "abs_rel": rel, "on_or_after_asof": day >= asof})
+    relevant = [x for x in net if x["on_or_after_asof"]]
+    return {"available": True, "snapshot_created_at_utc": created,
+            "n_events": len(rows), "n_events_after_snapshot": len(after),
+            "kinds_after": kinds, "n_net_close_changed": len(net),
+            "net_close_changed": net, "n_net_close_changed_relevant": len(relevant),
+            "net_close_changed_relevant": relevant,
+            "max_abs_rel_relevant": max((x["abs_rel"] or 0.0 for x in relevant), default=0.0)}
+
+
 def check(asof, snapshots=DEFAULT_SNAP, src=DEFAULT_SRC):
     snap_dir = os.path.join(snapshots, asof)
     live_dir = os.path.join(src, "state")
@@ -180,6 +244,7 @@ def check(asof, snapshots=DEFAULT_SNAP, src=DEFAULT_SRC):
         "registry": compare_registry(snap_dir, live_dir),
         "mother_curve": compare_file(snap_dir, live_dir, "mother_curve.json"),
         "ctx": compare_ctx(snap_dir, live_dir, asof),
+        "bar_events": compare_bar_events(snap_dir, src, asof),
     }
     r = res["snapshot_runs"]
     drifts = any([
@@ -188,6 +253,7 @@ def check(asof, snapshots=DEFAULT_SNAP, src=DEFAULT_SRC):
         res["registry"].get("added"), res["registry"].get("removed"), res["registry"].get("present_flipped"),
         res["mother_curve"].get("same_bytes") is False,
         res["ctx"].get("same") is False,
+        res["bar_events"].get("n_net_close_changed_relevant"),
     ])
     res["drift"] = bool(drifts)
     return res
@@ -218,6 +284,14 @@ def summarise(res):
         lines.append(f"  mother_curve: same_bytes={res['mother_curve']['same_bytes']}")
     if not res["ctx"].get("error"):
         lines.append(f"  ctx: same={res['ctx']['same']}")
+    b = res.get("bar_events") or {}
+    if b.get("available"):
+        lines.append(f"  bar_events: after_snapshot={b['n_events_after_snapshot']} "
+                     f"kinds={b['kinds_after']} net_close_changed={b['n_net_close_changed']} "
+                     f"relevant(day>=asof)={b['n_net_close_changed_relevant']}")
+        for x in b["net_close_changed_relevant"]:
+            lines.append(f"    {x['day']} {x['symbol']}: {x['close_from']}→{x['close_to']} "
+                         f"rel={x['abs_rel']:.3g}")
     return "\n".join(lines)
 
 

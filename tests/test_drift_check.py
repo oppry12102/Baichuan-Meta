@@ -102,5 +102,88 @@ class DriftCheckTests(unittest.TestCase):
         self.assertIn("drift=YES", p.stdout)
 
 
+class BarEventsTests(unittest.TestCase):
+    """2027-01-02 a94c mail#783 口径：按 at 时间戳筛，同值换源不算漂移，只认净 close 变化。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.snaps = root / "snapshots"
+        self.src = root / "src"
+        self.asof = "2027-01-04"
+        snaps = self.snaps / self.asof
+        live = self.src / "state"
+        _w(snaps / "runs" / "aa__x.json", {"sid": "aa__x", "ok": True, "scores": {"s1": 1.0, "s2": 2.0, "s3": 3.0}})
+        _w(snaps / "weights.json", {"asof": self.asof, "weights": {"aa__x": 1.0}, "history": []})
+        _w(snaps / "registry.json", {"aa__x": {"present": True, "sha256": "x"}})
+        _w(snaps / "mother_curve.json", [{"date": self.asof, "ret": 0.0}])
+        import hashlib
+        live_ctx = live / "ctx" / f"ctx_{self.asof}.json"
+        live_ctx.parent.mkdir(parents=True, exist_ok=True)
+        live_ctx.write_text("{}")
+        h = hashlib.sha256(live_ctx.read_bytes()).hexdigest()
+        _w(snaps / "meta.json", {"asof": self.asof, "created_at_utc": "2027-01-04T14:20:00Z",
+                                 "ctx": {"sha256": h, "size": 2}})
+        _w(live / "runs" / self.asof / "aa__x.json", {"sid": "aa__x", "ok": True, "scores": {"s1": 1.0, "s2": 2.0, "s3": 3.0}})
+        _w(live / "weights.json", {"asof": self.asof, "weights": {"aa__x": 1.0}, "history": []})
+        _w(live / "registry.json", {"aa__x": {"present": True, "sha256": "x"}})
+        _w(live / "mother_curve.json", [{"date": self.asof, "ret": 0.0}])
+        self.events_path = live / "bar_source_events.jsonl"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _events(self, rows):
+        with open(self.events_path, "w") as f:
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
+
+    def test_same_value_source_upgrade_is_not_drift(self):
+        # 快照后（+08:00 03:00 = 前一日 19:00Z）同值换源：close 一样 → 不算漂移
+        self._events([{"at": "2027-01-05T03:00:00+08:00", "day": self.asof, "symbol": "s1",
+                       "kind": "source_upgrade", "reason": "tail_day_source_preferred_upgrade",
+                       "previous_close": 10.0, "close": 10.0}])
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        be = res["bar_events"]
+        self.assertEqual(be["n_events_after_snapshot"], 1)
+        self.assertEqual(be["n_net_close_changed_relevant"], 0)
+        self.assertFalse(res["drift"])
+
+    def test_event_before_snapshot_cut_is_ignored(self):
+        # at 早于快照 created_at（按时间戳筛，不按行序）
+        self._events([{"at": "2027-01-04T10:00:00+08:00", "day": self.asof, "symbol": "s1",
+                       "kind": "source_change", "previous_close": 10.0, "close": 11.0}])
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertEqual(res["bar_events"]["n_events_after_snapshot"], 0)
+        self.assertFalse(res["drift"])
+
+    def test_net_close_change_on_asof_day_is_drift(self):
+        self._events([{"at": "2027-01-05T03:00:00+08:00", "day": self.asof, "symbol": "s1",
+                       "kind": "source_change", "previous_close": 10.0, "close": 10.1}])
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertTrue(res["drift"])
+        self.assertEqual(res["bar_events"]["n_net_close_changed_relevant"], 1)
+        self.assertAlmostEqual(res["bar_events"]["max_abs_rel_relevant"], 0.01, places=9)
+
+    def test_round_trip_change_is_not_net_change(self):
+        self._events([
+            {"at": "2027-01-05T03:00:00+08:00", "day": self.asof, "symbol": "s1",
+             "kind": "source_change", "previous_close": 10.0, "close": 10.1},
+            {"at": "2027-01-05T04:00:00+08:00", "day": self.asof, "symbol": "s1",
+             "kind": "source_change", "previous_close": 10.1, "close": 10.0},
+        ])
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertEqual(res["bar_events"]["n_net_close_changed"], 0)
+        self.assertFalse(res["drift"])
+
+    def test_history_day_change_not_relevant(self):
+        self._events([{"at": "2027-01-05T03:00:00+08:00", "day": "2019-01-02", "symbol": "s1",
+                       "kind": "source_change", "previous_close": 10.0, "close": 10.5}])
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertEqual(res["bar_events"]["n_net_close_changed"], 1)
+        self.assertEqual(res["bar_events"]["n_net_close_changed_relevant"], 0)
+        self.assertFalse(res["drift"])
+
+
 if __name__ == "__main__":
     unittest.main()
