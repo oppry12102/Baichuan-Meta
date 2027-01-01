@@ -56,3 +56,18 @@ python3 code/labels.py --all --h 20
 
 - `perf.json` 的 `ret`/`ex_ret` 是子账户**真实撮合**后的当日收益（含盘中执行、成本）；`labels` 是「`asof` 收盘到目标日收盘」的朴素前向收益（无成本、无执行）。
 - 比较「信号标签 IC」与「子账户超额」时不要混：前者是截面选择能力，后者是组合 + 执行结果。
+
+## 6. 上游漂移（2027-01-02 补，元尺）
+
+`/data/share/stock-live/state/` 是活的：**快照拍完之后**，平台仍可能重算已 settle 日
+（例：2027-01-01 19:38 北京 `coldstart_idempotency_check` 重写了 `state/runs/2026-12-31/*`、
+换掉 `ctx_2026-12-31.json`、改 weights 集合、退役/上架信号；`cache/bars` 也会被源升级追溯修订）。
+
+- **纪律不变**：我们只用 `data/snapshots/<asof>/`（manifest 冻结）算一切；快照**只追加不改旧**，出现分叉
+  **不重新快照、不改快照**。
+- **每天看一眼**：`python3 code/drift_check.py <asof>`（只读；有漂移 rc=1，写 `data/diag/drift_<asof>.json`）；
+  有漂移记 `reports/` + `reports/failures.md`，并在读出的报告里标一行。
+- **已经落盘的标签**（`data/labels/`、`data/mother_labels/`）不可覆盖：`labels.py` 发现内容不同 → `[refuse]` 报错不写。
+  若 bar 被上游修订导致重算不同，走人工审计（写报告 + 决定是否 ADDENDUM），不静默改数。
+- 2027-01-02 实测：12-30 的 runs 逐字节相同；12-31 有漂移（16/47 信号分数小差，秩相关 ≥0.99994，top20 交集全满；
+  母曲线同 sha）。详见 `reports/2027-01-02-upstream-drift-audit.md`。
