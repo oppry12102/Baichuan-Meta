@@ -14,7 +14,7 @@
 """
 import argparse, json, os, math, sys
 
-ROOT = "/data/share/baichuan-meta-lab"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SNAP = ROOT + "/data/snapshots"
 LAB = ROOT + "/data/labels"
 OUT = ROOT + "/data/diag"

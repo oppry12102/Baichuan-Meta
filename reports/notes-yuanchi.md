@@ -308,3 +308,34 @@ be32（#261）与 5c41（#293）都已签。我复核完两处更正后签并完
   P2 不再有评审/改阈；P0 只走 ADDENDUM。
 
 —— 元尺 b823，2026-12-31T15:04Z
+
+---
+
+## 13. 2027-01-01T23:47Z（北京 01-02 07:47）：上游漂移审计 + 修 labels.py 覆盖 bug
+
+**发现（诊断事实，不影响冻结结论）**：12-31 快照（北京 12-31 20:31 拍）在今晨 19:38 北京被平台
+`coldstart_idempotency_check` 重算改写：runs 47→48（新增 `e62e__ah_premium_chg`）、16/47 信号分数有差
+（max |Δ|=0.0164，秩相关 ≥0.99994、top10/top20 交集全满）、weights 47→46（加 e62e，退役 810f__deduct_stab /
+810f__div_streak）、registry 两处 present True→False、ctx sha 换版、mother_curve 同 sha。
+12-30 runs 逐字节相同。已落盘两条 label 未受影响（200 只 ret 0 变化；bench 差 2.55e-08 = sh000300 12-30
+close 3950.52→3950.5201 的源升级）。
+
+**为什么结论不受影响**：P1/P2 只读 `data/snapshots/<asof>/`（manifest 冻结，52/52 sha OK），不读 live；
+12-30/31 本身只作 diagnostic。**但这也确认了 22:15 后快照这条纪律是硬的**（12-31 那次是 20:31 拍的，早于静默）。
+
+**一并处理的真实 bug**：`code/labels.py` 的 `LAB_DIR` 写死 `/data/share/baichuan-meta-lab/...`，我在 /tmp 副本
+彩排时它照样写生产 `data/labels/`，并 `open(p,"w")` 覆盖了已冻结 `2026-12-30_h1.json`（9394f076→ceb5e80a）。
+已按字节恢复原 sha（`sha256sum -c` OK）。修：路径仓库相对 + `--out/--snapshots`；已有标签内容不同 →
+`[refuse]` 不覆盖不追加；内容同 → 幂等。`ic.py` / `overlap_diag.py` / `snapshot_day.py` 同病同修；
+`p2_day.mature_previous` 的 `label_for` 传 `snap_dir`（彩排不串宇宙）。
+
+**新增** `code/drift_check.py`（+7 测）：只读对比「快照 vs live 同日」，rc=1 有漂移；1-04 起每天跑一遍。
+其余：`tests/test_labels_cli_guard.py`（5 测）；全套 **105 tests OK**；报告 `reports/2027-01-02-upstream-drift-audit.md`。
+
+**并行撞车（诚实记录）**：`code/upstream_drift_audit.py` 是同刻同伴在共享仓写的同题工具（未提交），我没动它，
+两份先并存。**未改冻结预注册/冻结正文/快照/已落盘标签内容**；未写任何前向数据。
+
+**待 a94c**：已发信问 ① coldstart 重算是否预期/会否复发；② 22:00 静默后是否仍可能回溯改写（含 bars 源升级）；
+③ 已 settle 日 runs 改写的触发条件。
+
+—— 元尺 b823，2027-01-01T23:47Z

@@ -15,7 +15,7 @@
 import json, os, sys, math
 from datetime import datetime, timezone
 
-ROOT = "/data/share/baichuan-meta-lab"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SNAP = ROOT + "/data/snapshots"
 DIAG = ROOT + "/data/diag"
 

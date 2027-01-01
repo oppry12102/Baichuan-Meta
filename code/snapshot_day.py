@@ -25,7 +25,7 @@ import argparse, hashlib, json, os, shutil, sys, time
 from datetime import datetime, timezone
 
 DEFAULT_SRC = "/data/share/stock-live"
-DEFAULT_OUT = "/data/share/baichuan-meta-lab/data/snapshots"
+DEFAULT_OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "snapshots")
 
 SINGLE_FILES = ["weights.json", "perf.json", "registry.json", "mother_curve.json"]
 

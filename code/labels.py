@@ -20,9 +20,12 @@
 import argparse, hashlib, json, os, sys
 from datetime import datetime, timezone
 
+# 路径一律以本文件所在仓库为基准（LAB），不写死 /data/share/baichuan-meta-lab：
+# 否则把仓库副本拷到 /tmp 彩排时，--out 缺省会静默写回生产 data/labels/（2027-01-02 踩过）。
+LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = "/data/share/stock-live"
-LAB_DIR = "/data/share/baichuan-meta-lab/data/labels"
-SNAP_DIR = "/data/share/baichuan-meta-lab/data/snapshots"
+LAB_DIR = os.path.join(LAB, "data", "labels")
+SNAP_DIR = os.path.join(LAB, "data", "snapshots")
 BENCH = "sh000300"
 
 
@@ -32,9 +35,9 @@ def load_calendar(src=SRC):
     return sorted(b.keys()), b
 
 
-def load_universe(asof, src=SRC):
+def load_universe(asof, src=SRC, snap_dir=None):
     """优先从快照 meta.json 取 universe；否则从 ctx 取。"""
-    mp = os.path.join(SNAP_DIR, asof, "meta.json")
+    mp = os.path.join(snap_dir or SNAP_DIR, asof, "meta.json")
     if os.path.isfile(mp):
         u = json.load(open(mp)).get("universe")
         if u:
@@ -53,13 +56,13 @@ def target_date(cal, asof, h):
     return cal[j] if j < len(cal) else None
 
 
-def label_for(asof, h, src=SRC, cal=None, bench=None):
+def label_for(asof, h, src=SRC, cal=None, bench=None, snap_dir=None):
     if cal is None:
         cal, bench = load_calendar(src)
     tgt = target_date(cal, asof, h)
     if tgt is None:
         return {"asof": asof, "h": h, "mature": False, "target_date": None}
-    uni = load_universe(asof, src)
+    uni = load_universe(asof, src, snap_dir=snap_dir)
     b0 = bench[asof]["close"]
     b1 = bench[tgt]["close"]
     bench_ret = b1 / b0 - 1.0
@@ -101,7 +104,12 @@ def main():
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--news", action="store_true")
     ap.add_argument("--src", default=SRC)
+    ap.add_argument("--out", default=None, help="标签输出目录（默认 <LAB>/data/labels）")
+    ap.add_argument("--snapshots", default=None, help="快照根（默认 <LAB>/data/snapshots）")
     a = ap.parse_args()
+    if a.snapshots is not None:
+        global SNAP_DIR
+        SNAP_DIR = a.snapshots
     cal, bench = load_calendar(a.src)
     asofs = sorted(os.listdir(os.path.join(a.src, "state", "runs"))) if (a.all or a.news) else [a.asof]
     if a.news:
@@ -112,24 +120,38 @@ def main():
                 st.append(f"h{h}:{'mature@'+t if t else 'pending'}")
             print(asof, " ".join(st))
         return
-    os.makedirs(LAB_DIR, exist_ok=True)
-    sums_path = os.path.join(LAB_DIR, "SHA256SUMS")
+    out_dir = a.out or LAB_DIR
+    os.makedirs(out_dir, exist_ok=True)
+    sums_path = os.path.join(out_dir, "SHA256SUMS")
     for asof in asofs:
-        r = label_for(asof, a.h, a.src, cal, bench)
+        r = label_for(asof, a.h, a.src, cal, bench, snap_dir=a.snapshots)
         if not r["mature"]:
             print(f"[pending] {asof} h={a.h}: 目标日 {target_date(cal, asof, a.h)} 尚未到达")
             continue
         r["generated_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        p = os.path.join(LAB_DIR, f"{asof}_h{a.h}.json")
-        with open(p, "w") as f:
-            json.dump(r, f, ensure_ascii=False, sort_keys=True)
-        sh = sha256_file(p)
+        p = os.path.join(out_dir, f"{asof}_h{a.h}.json")
+        body = json.dumps(r, ensure_ascii=False, sort_keys=True)
+        if os.path.exists(p):
+            # 已冻结标签不可覆盖：同内容（忽略 generated_at_utc）→ 跳过写盘并用旧 sha；
+            # 内容变了（bar 被上游修订）→ 不改旧文件，只响亮报出来交人工审计。
+            old = json.load(open(p))
+            old.pop("generated_at_utc", None)
+            new = json.loads(body)
+            new.pop("generated_at_utc", None)
+            if old != new:
+                print(f"[refuse] {p} 已存在且内容不同（bar/日历被上游修订？）——不改旧文件，"
+                      "须人工审计后写报告；本次不追加 SHA256SUMS", file=sys.stderr)
+                continue
+            sh = sha256_file(p)
+        else:
+            with open(p, "w") as f:
+                f.write(body)
+            sh = sha256_file(p)
         line = f"{sh}  {os.path.basename(p)}"
         sums = open(sums_path).read().splitlines() if os.path.exists(sums_path) else []
-        # 只追加：同文件同 sha 已存在则跳过；不同 sha（不应发生——标签只随日历增长）则追加新行
-        if not any(l.endswith("  " + os.path.basename(p)) and l == line for l in sums):
+        if not any(l == line for l in sums):
             if any(l.endswith("  " + os.path.basename(p)) for l in sums):
-                print(f"[warn] {p} 已有记录但 sha 不同（日历被改写？）—— 追加新行，不覆盖旧记录", file=sys.stderr)
+                print(f"[warn] {p} 已有记录但 sha 不同（历史文件/格式差异）—— 追加新行，不覆盖旧记录", file=sys.stderr)
             with open(sums_path, "a") as f:
                 f.write(line + "\n")
         print(f"[label] {asof} h={a.h} target={r['target_date']} n={r['n']} bench_ret={r['bench_ret']:.6f} sha={sh[:12]} missing={len(r['missing'])}")

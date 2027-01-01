@@ -68,7 +68,8 @@ def mature_previous(*, asof: str, snapshots: Path, decisions: Path, labels_dir: 
         if label_path.exists():
             label = json.loads(label_path.read_text())
         else:
-            label = label_for(decision_asof, 5, cal=cal, bench=bench)
+            # 样本域（universe）必须随 --snapshots 走；否则 /tmp 彩排会用仓库自己快照的 universe。
+            label = label_for(decision_asof, 5, cal=cal, bench=bench, snap_dir=str(snapshots))
             if not label.get("mature"):
                 n_pending += 1
                 continue
