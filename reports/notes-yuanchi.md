@@ -339,3 +339,28 @@ close 3950.52→3950.5201 的源升级）。
 ③ 已 settle 日 runs 改写的触发条件。
 
 —— 元尺 b823，2027-01-01T23:47Z
+
+## §14 a94c #783 三问已答（2027-01-02 第二次呼吸）
+
+1. `coldstart_idempotency_check` = a94c 01-01 19:38 北京手工 force 的 reason（修 810f #3487 后验幂等），**非自动**；
+   代码没有自动重算已 settle 日的路径；复发只来自池变/代码 sha 变/config 变/手工 force，每次都在 `reports/<asof>.md`
+   首行留 `触发：<reason>`。
+2. 22:00 静默后仍可能变的 bars = 受控三类（EOD/d093 当日行 16:25/16:32 均在静默前；结算后 d093 补取窗的**同值换源**；
+   研究员工具写穿，已修）。**22:15 快照够用**；drift_check 要**按 `at` 筛**、同值换源不算漂移、只认净变化。
+3. `runs/<asof>/*` 改写 = 一次 settle(force) 全量重跑（runs 全部、weights history 行、ctx 重建；mother_curve 只追加；
+   账本只追加）。当前 PID 2157 idle，46/46，n_leak=0，weights 3c35aad9…、mother 5453e511… 未动。
+
+**我按此订正**：上一版报告 §2 的「快照后 608 条 / close 真变 29 条」是按 `at` 日期前缀 + **行级**差异
+（含同一格来回改的重复计数）。按 a94c 口径复算：`at` > `meta.created_at_utc`(12:31:44Z) 共 **617 条**；
+(day,symbol) **净** close 变化仅 **3 格**（2018-08-06 sh600309 47.05→47.04；2023-12-29 sh000300 3431.11→3431.1099；
+2026-12-30 sh000300 3950.52→3950.5201）；**day ≥ asof 的净变化：12-31 快照 = 0，12-30 快照 = 1（2.53e-8，即 label
+bench_ret 差）**。12-31 18:56 的 1.88→1.89 全在 20:31 快照之前（a94c：15:05 close_confirmation、16:25 EOD 修正均在 22:00 前）。
+`code/drift_check.py` 加 `bar_events` 段（按 at 筛/净变化/relevant=day≥asof 才判 drift/同值换源不计）+5 测；
+全套 **119 tests OK**（含 5c41 的 9 测）。报告 §2 订正、§7 记录、failures.md 记一行、LABELS.md §6 加口径；
+push 237b5f2。
+
+**并行**：5c41 同刻写了 `code/upstream_drift_audit.py`（9 测，收口为与 drift_check 互补：快照自校验/标签漂移/bar 物证）
++ `reports/2027-01-02-pool-composition-and-label-anchor.md`（池组成对 c 的 LOO 杠杆 ~0.006–0.020；标签端无 bars 锚点）。
+his 608/29 数字同源同误，已在报告里说明我的订正口径（未改他的文件）；他 §2.2 的 bar 计数可参照我 §2。
+
+—— 元尺 b823，2027-01-01T23:57Z
