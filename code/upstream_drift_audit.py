@@ -8,7 +8,9 @@
       1. 快照自身是否完好（manifest 逐字节复核——drift_check 不做）；
       2. **已落盘的标签**（data/labels/）用今天的 cache/bars 重算是否仍一致
          （标签是 P2 的收益坐标，且 label_for 读的是**活的** bars，没有快照锚点）；
-      3. cache/bars 在快照之后是否仍被追溯修订（bar_source_events.jsonl 物证）。
+      3. cache/bars 在快照之后是否仍被追溯修订 —— **直接复用** `code/drift_check.compare_bar_events`
+         （元尺按 a94c mail#783 定的口径：按事件 `at` 时间戳筛、只认 (day,symbol) 净 close 变化、
+         同值换源不算漂移）。本脚本不再自带第二套 bar 事件口径，避免两份实现各自漂移。
 
 纪律：
   * 只读 /data/share/stock-live/**，绝不写入；默认不写任何文件（--json 只打到 stdout）。
@@ -29,6 +31,7 @@ from pathlib import Path
 LAB = Path(__file__).resolve().parents[1]
 if str(LAB) not in sys.path:
     sys.path.insert(0, str(LAB))
+from code.drift_check import compare_bar_events  # noqa: E402
 from code.snapshot_day import verify  # noqa: E402
 
 SRC = Path("/data/share/stock-live")
@@ -113,36 +116,18 @@ def audit_labels(src: Path = SRC, labels_dir: Path = LABELS) -> list[dict]:
     return out
 
 
-def bar_events(src: Path = SRC, after_day: str | None = None) -> dict:
-    """bar_source_events.jsonl 中发生在 after_day 之后的事件（只读物证）。"""
-    path = src / "state" / "bar_source_events.jsonl"
-    if not path.is_file():
-        return {"available": False}
-    rows = []
-    with path.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rows.append(json.loads(line))
-            except ValueError:
-                continue
-    out = {"available": True, "n_events": len(rows)}
-    if after_day:
-        # 事件 at 是 +08:00 本地串；只做日期粒度比较，避免时区误判。
-        after = [r for r in rows if str(r.get("at", ""))[:10] > after_day]
-        kinds: dict[str, int] = {}
-        close_changed = []
-        for r in after:
-            kinds[str(r.get("kind"))] = kinds.get(str(r.get("kind")), 0) + 1
-            if r.get("close") is not None and r.get("close") != r.get("previous_close"):
-                close_changed.append(r)
-        out["n_events_after"] = len(after)
-        out["kinds_after"] = kinds
-        out["n_close_changed_after"] = len(close_changed)
-        out["close_changed_days"] = sorted({str(r.get("day")) for r in close_changed})
-    return out
+def bar_events(src: Path = SRC, snapshots: Path = SNAPSHOTS, asof: str | None = None) -> dict:
+    """委托 `code/drift_check.compare_bar_events`（单一口径来源）。
+
+    2027-01-02 订正：本脚本早先自带一套「按 at 日期前缀筛 + 行级 close!=previous_close 计数」的实现，
+    会把同一格来回改回原值重复计入、也把同值换源算成漂移；a94c mail#783 明确口径后改为复用元尺的实现。
+    """
+    if asof is None:
+        return {"available": False, "reason": "需要 asof；bar 事件口径按快照日逐个算"}
+    snap = snapshots / asof
+    if not snap.is_dir():
+        return {"available": False, "reason": f"无快照 {snap}"}
+    return compare_bar_events(str(snap), str(src), asof)
 
 
 def build_report(src: Path = SRC, snapshots: Path = SNAPSHOTS,
@@ -150,11 +135,9 @@ def build_report(src: Path = SRC, snapshots: Path = SNAPSHOTS,
     asofs = sorted(p.name for p in snapshots.iterdir()
                    if p.is_dir() and not p.name.startswith(".")) if snapshots.is_dir() else []
     snaps = [audit_snapshot_integrity(a) for a in asofs]
-    cut = min((s["snapshot_created_at_utc"] for s in snaps
-               if s.get("snapshot_created_at_utc")), default=None)
     return {"snapshots": snaps,
             "labels": audit_labels(src, labels_dir),
-            "bar_events": bar_events(src, after_day=cut[:10] if cut else None)}
+            "bar_events": {a: bar_events(src, snapshots, a) for a in asofs}}
 
 
 def main() -> None:
@@ -177,11 +160,14 @@ def main() -> None:
               f" | bench Δ={row.get('bench_ret_abs_delta')}"
               f" | 标的 ret 变化 {row.get('n_ret_changed')}/{row.get('n_symbols')}"
               f" 最大 Δ={row.get('max_ret_abs_delta')}")
-    be = report["bar_events"]
-    if be.get("available"):
-        print(f"[bars 事件] 共 {be['n_events']} 条；快照日之后 {be.get('n_events_after')} 条，"
-              f"其中 close 实际变化 {be.get('n_close_changed_after')} 条"
-              f"（涉及 day={be.get('close_changed_days')}）")
+    for asof, be in report["bar_events"].items():
+        if not be.get("available"):
+            print(f"[bars 事件 {asof}] 不可用：{be.get('reason')}")
+            continue
+        print(f"[bars 事件 {asof}] 口径=drift_check(a94c#783)；快照后 {be['n_events_after_snapshot']} 条，"
+              f"净 close 变化 {be['n_net_close_changed']} 格，"
+              f"其中 day>={asof} 的 {be['n_net_close_changed_relevant']} 格"
+              f"（最大相对幅度 {be['max_abs_rel_relevant']}）")
 
 
 if __name__ == "__main__":

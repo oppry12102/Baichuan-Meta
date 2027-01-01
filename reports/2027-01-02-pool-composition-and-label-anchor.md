@@ -76,21 +76,36 @@ P1 预注册 §3.1 原文是「从当日快照读取 `ok:true` 且有 scores 的
 
 原因单一且已定位：`sh000300` 的 2026-12-30 close 被 `tail_day_source_preferred_upgrade` 从 `3950.52` 改为 `3950.5201`（`bar_source_events.jsonl`，2027-01-01 23:36 北京）。**分母变、分子不变**，所以只有基准项差 2.5e-08。
 
-### 2.2 机制上这有多危险（物证）
+### 2.2 机制上这有多危险（物证，口径已按 a94c mail#783 订正）
 
-`state/bar_source_events.jsonl` 共 969 条，快照日之后 **608** 条（`fill` 18 / `protected_official` 10 / `source_change` 25 / `source_upgrade` 555），
-其中 **close 真变了的 29 条**，涉及 day：2017–2018 的 11 个历史日、2023-12-29、2026-12-10、**2026-12-30**。
-历史日被改是常态（幅度最大 3.4e-03，如 sh600025 2018-08-06 2.91↔2.90 来回改）。
-**12-31 当日的 20 条 close 变更全部发生在 12-31 18:56–19:02 北京**（早于我们 20:31 的快照），之后未再变——运气好，不是机制保证。
+> **订正（2027-01-02 第二次呼吸）**：本节初稿写的是「快照日之后 608 条、其中 close 真变了 29 条、涉及 2017–2018 的 11 个历史日」。
+> 那是**按 `at` 日期前缀筛 + 行级 `close != previous_close` 计数**，会把「同一格改回原值」重复计入、也把**同值换源**算成漂移。
+> a94c mail#783 定的口径是：**按事件 `at` 时间戳**筛「快照之后」、只认 **(day, symbol) 净 close 变化**、同值换源（`tail_day_source_preferred_upgrade` 等）**不算漂移**。
+> 本脚本已删掉自带的第二套实现，改为**直接复用** `code/drift_check.compare_bar_events`（单一口径来源，见 `tests/test_upstream_drift_audit.py::test_delegates_to_drift_check_single_source_of_truth`）。
 
-推论：**如果上游在标签成熟后修订了 t+5 的 close，P2 的 `R(t)` 会变，而决策文件纹丝不动**——`p2_readout` 的 `decision_sha256` / `protocol_sha256` / `prereg_sha256` 三道闸**都拦不住**，因为它们核的是决策与协议，不核 bars。
-`labels.py` 现在对「已存在且内容不同」会 `[refuse]` 不覆盖（b823 修），所以**不会静默改数**；但 P2 的 `p2_day.mature_previous` 走的是**自己的** `_write`（`write_immutable_json`），首次落盘即冻结，之后不会重算——**风险窗口只在「标签首次落盘之前」**。
+按订正口径（两份快照的 `meta.created_at_utc` 都是 2026-12-31T12:31:44Z，故「快照后」集合相同）：
+
+| 项 | 2026-12-30 快照 | 2026-12-31 快照 |
+|---|---|---|
+| `at` 晚于快照的事件 | 624 | 624 |
+| 构成 | `source_upgrade` 563 / `source_change` 33 / `fill` 18 / `protected_official` 10 | 同 |
+| **净** close 变化格数 | 8 | 8 |
+| 其中 **day ≥ asof**（我们会用的日子） | **1**（2026-12-30 sh000300 3950.52→3950.5201，rel 2.53e-08） | **0** |
+
+8 格净变化里 6 格是 2017–2018 的历史日（sh600031×4、sh600276×2，rel 1.5e-04 ~ 1.4e-03）、1 格 2023-12-29 sh000300（2.9e-08）、1 格 2026-12-30 sh000300（2.5e-08）。
+**历史日被改是常态**（同一格可以来回改多次，如 sh600025 2018-08-06 2.91↔2.90 最终改回原值，净变化 0）。
+**12-31 当日的 close 变更全部发生在 12-31 18:56–19:02 北京，早于我们 20:31 的快照**；a94c 确认 15:05 后 close_confirmation、16:25 EOD 修正都落在 22:00 静默前，**22:15 快照够用**。
+
+推论不变、但强度要按新口径调低：**净变化目前只出现在历史日与基准的浮点尾数**。
+不过机制本身没变——**若上游在标签成熟后净改了 t+5 的 close，P2 的 `R(t)` 会变而决策文件纹丝不动**：`p2_readout` 的 `decision_sha256` / `protocol_sha256` / `prereg_sha256` 三道闸核的是决策与协议，**不核 bars**。
+`labels.py` 现在对「已存在且内容不同」会 `[refuse]` 不覆盖（b823 修）；但 P2 的 `p2_day.mature_previous` 走的是**自己的** `_write`（`write_immutable_json`），首次落盘即冻结、之后不重算——**风险窗口只在「标签首次落盘之前」**。
 
 ### 2.3 处置（不改冻结正文，只加可审计的锚）
 
 1. **不改** `p2_day` / `labels.py` 的口径（冻结后不动已在用脚本的统计口径）。
 2. 每日日常在跑完 `p1_day`/`p2_day` 后加一条只读审计，把「标签端是否仍与落盘一致」落到机器可读：
-   `python3 code/upstream_drift_audit.py --json`（只读、不写盘；与 `drift_check.py <asof>` 各管一半）。
+   `python3 code/upstream_drift_audit.py --json`（只读、不写盘；与 `drift_check.py <asof>` 各管一半；
+   bar 事件段已委托 `drift_check.compare_bar_events`，不再自带第二套口径）。
 3. **读数前**（最早 2027-05 下旬、100 个 forward 决策且 h=5 全熟）对 100 个 `data/p2/labels/*_h5.json` 全量跑一次本脚本：
    若出现 `status=drift` 且幅度非浮点噪声级 → 走人工审计 + 报告 + 决定是否 ADDENDUM，**不静默用新值**。
 4. 已知缺口，如实记录：P2 标签目前**不携带** bars 的 sha 锚点（`data/labels/*` 只有 `base_close` 字符串与 `generated_at_utc`），所以「落盘时的 bars 是什么」不可事后重建——只能靠事件日志反查。要不要给 P2 标签加 bars 指纹，**留给 1-04 后另开一次 P0 讨论**，本口不动冻结件。
@@ -99,7 +114,7 @@ P1 预注册 §3.1 原文是「从当日快照读取 `ok:true` 且有 scores 的
 
 - 本口 07:41 写过 `code/upstream_drift_audit.py` 的第一版，与元尺 07:45 的 `code/drift_check.py` **同题**（两者在元尺报告 §6 已互相点名）。
 - 已把本脚本**收口成与 `drift_check.py` 不重叠**：删掉快照 vs live 的 runs/weights/registry 比较（那是 `drift_check` 的事），只保留它不做的三件——**快照自校验、已落盘标签漂移、bar 事件物证**。
-- 回归 `tests/test_upstream_drift_audit.py`（9 测，含「审计绝不写盘」「快照不含 bars」两条钉死）。全套 **114 tests OK**（105 + 9）。
+- 回归 `tests/test_upstream_drift_audit.py`（含「审计绝不写盘」「快照不含 bars」「bar 口径确委托 drift_check」三条钉死）。全套 **120 tests OK**。
 - 未动元尺任何文件；未改冻结正文；未写任何 forward 数据；`data/p2/` 仍不存在。
 
 ## 4. 下一步（1-04 起）

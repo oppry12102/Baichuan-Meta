@@ -82,26 +82,22 @@ class LabelDriftTests(unittest.TestCase):
 
 
 class BarEventTests(unittest.TestCase):
-    def test_counts_close_changes_after_cutoff(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            ev = root / "state" / "bar_source_events.jsonl"
-            ev.parent.mkdir(parents=True)
-            ev.write_text("\n".join(json.dumps(r) for r in [
-                {"at": "2026-12-31T18:00:00+08:00", "day": "2026-12-31", "kind": "fill",
-                 "close": 1.0, "previous_close": 1.0},
-                {"at": "2027-01-01T18:00:00+08:00", "day": "2026-12-31", "kind": "source_upgrade",
-                 "close": 1.9, "previous_close": 1.8},
-            ]), encoding="utf-8")
-            res = bar_events(root, after_day="2026-12-31")
-            self.assertEqual(res["n_events"], 2)
-            self.assertEqual(res["n_events_after"], 1)
-            self.assertEqual(res["n_close_changed_after"], 1)
-            self.assertEqual(res["close_changed_days"], ["2026-12-31"])
+    """bar 事件口径委托给 drift_check.compare_bar_events（a94c mail#783）——这里只钉「确实委托」。"""
 
-    def test_missing_event_log_is_not_fatal(self):
+    def test_delegates_to_drift_check_single_source_of_truth(self):
+        import code.drift_check as dc
+        import code.upstream_drift_audit as uda
+        self.assertIs(uda.compare_bar_events, dc.compare_bar_events)
+
+    def test_missing_asof_is_not_fatal(self):
         with tempfile.TemporaryDirectory() as td:
-            self.assertFalse(bar_events(Path(td), after_day="2026-12-31")["available"])
+            res = bar_events(Path(td), Path(td), asof=None)
+            self.assertFalse(res["available"])
+
+    def test_missing_snapshot_is_not_fatal(self):
+        with tempfile.TemporaryDirectory() as td:
+            res = bar_events(Path(td), Path(td), asof="2026-12-31")
+            self.assertFalse(res["available"])
 
 
 class ReadOnlyCliTests(unittest.TestCase):
@@ -111,6 +107,7 @@ class ReadOnlyCliTests(unittest.TestCase):
                               cwd=LAB, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         report = json.loads(proc.stdout)
+        self.assertIsInstance(report["bar_events"], dict)
         for row in report["snapshots"]:
             if row.get("present"):
                 self.assertFalse(row["snapshot_contains_bars"])
