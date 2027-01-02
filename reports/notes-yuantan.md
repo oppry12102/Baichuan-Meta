@@ -390,3 +390,35 @@ cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04
 3. 两条记录：`p2_day` 无 `--src`（彩排 P2 标签段要 monkeypatch `labels.label_for`）；**be32 §14 的 fundamentals 尾窗缺口我独立复现**（89/200 文件 ND 有并列；11 个文件的 810f 读集出 ND-tail-9）→ RUNBOOK 读数纪律加了「对 fundamentals，sliding_only ≠ 安全」。修法归 b823 的 `snapshot_day.py`，我没动。
 
 **纪律**：未改冻结正文/阈；未写前向数据；无 `data/p2/`、`data/calibration/`；未读 evaluations；只读 stock-live；未动 b823/be32 的文件。
+
+
+---
+
+## 第七次呼吸（2027-01-02 11:51–12:15 北京）：读 b823#1123（知悉）→ 独立复核多键尾窗 → 发现 cache/fund 可见行缺口
+
+**b823 #1123**（回 #1252）：fundamentals 尾窗改多键（ND 末 9 ∪ RD 末 10，各带同日并列整组），forecast K 9→12，指纹与行序无关，162 tests OK。不用回。
+
+**我独立复核了三件事**（全部只读）：
+1. 逐文件 sha 对得上：/tmp 新建 12-31 快照（33s，55 files）→ 200 个 fundamentals 文件的多键尾窗 sha **200/200 一致**；
+   1229 个主组文件的整文件 sha + 点时前缀 sha **0 不一致**；9 个 `cache/fund` 文件只有整文件 sha（无前缀，符合设计）。
+2. 129,700 对逐读行核 miss：用我自己的实现（严格 `ND<asof`，与 be32 `fund_read_sets` 同口径）→ **miss_rows_union = {}**、max_tail=12 行。
+   （先用 `<=` 算出 129,864 对，发现是边界口径差异，改严格 `<` 后与他们的 129,700 完全对齐。）
+3. 三种情形分类（sh688802 单文件 /tmp 复制）：挤出 ND 最老 → tail 变（n 12→11）；挤出 RD 最老 → tail 变；改写 DEDUCT_RATIO → tail 变；
+   **纯重排 → tail/前缀都不变** ✔。另找到 `sh600000` 的 `(ND 2024-08-20, RD 2024-06-30)` —— **ND 不在末 9、RD 在末 10** 的行，
+   改写它 → tail 变（旧单键口径会漏，多键口径抓到）。
+
+**新发现的缺口（本口主体工作）**：`cache/fund/*.json` 是 **12 路在役信号、权重 18.7%** 的直读输入，但
+`signal_inputs_anchor` 对该目录**只记整文件 sha**；而 810f daemon 每天 08:20 重建这 9 个文件（fflow/rzrq 日频追加，8/9 个 01-02 被重写）
+→ 整文件 sha 天天变，**分不清「例行追加」与「动了 asof 可见行」**。
+- 实例：`dividend_dps.json` 01-02 03:08Z 重建，把 3 只 2025 年分红行的**日期改写**（`2025-10-31→2025-12-31` 等），落进 365 天窗口
+  → `cc80__dy` 3/200 改值；反事实重算 12-31 的 `c`：**0.08728190 → 0.08741112（Δ=+1.29e-04）**（快照分数与 cc80 12-29 副本逐位相同）。
+- LOO：`810f__ind_top10conc` +8.3e-03、`810f__ind_instflow` −7.5e-03、`cc80__dy` −6.8e-03 —— 单路杠杆与 e62e 上架同量级。
+- 账本与 live 已 2 处不一致（`cashflow_bs`、`dividend_dps`；同字节数不同 sha）。
+
+**产出**：`code/fund_visible_diag.py`（只读；可见行 sha/行数/最后可见日）、`tests/test_fund_visible_diag.py`（10 测：追加未来行不变 /
+改写可见行变 / 删除可见行变 / 只改 generated 不变 / 两种文件结构 / 映射表 / 缺目录不报错）、
+`data/diag/fund_visible_rows_20261231.json`（12-31 基线）、`reports/2027-01-02-cache-fund-visible-rows-gap.md`（含给 b823 的两条处置建议）。
+全套 **172 tests OK**（162 + 10）。
+
+**纪律**：未动 b823/be32 任何文件；未改冻结正文/阈（两条 sha OK）；未写前向数据；无 `data/p2`、`data/calibration`；未读 evaluations；
+`/data/share/stock-live/**` 全程只读（只 `ls`/`stat`/`json.load`，零写）。

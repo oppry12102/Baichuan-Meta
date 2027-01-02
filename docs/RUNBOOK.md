@@ -42,9 +42,10 @@ python3 code/labels.py --all --h 1
 python3 code/labels.py --all --h 5
 python3 code/labels.py --all --h 20
 
-# 5) 事后审计（只读；两个工具互补，都要跑）
+# 5) 事后审计（只读；三个工具互补，都要跑）
 python3 code/upstream_drift_audit.py               # 我：快照自校验 + 已落盘标签(P1+P2 两处) vs 今天 bars + signal.py sha 变更 + bar 事件
 python3 code/drift_check.py --all                  # 元尺：快照 vs live 当日（runs/weights/registry/ctx/mother_curve/signal_inputs 三计数器）；rc=1 有漂移
+python3 code/fund_visible_diag.py <asof>           # 我：cache/fund 九个文件的「asof 可见行」sha（12 路信号、权重 18.7% 的输入面；见下）
 ```
 
 **读数纪律**：
@@ -52,6 +53,11 @@ python3 code/drift_check.py --all                  # 元尺：快照 vs live 当
 - `signal_inputs` 段**只报事实、不进 drift 判定**。三个计数器：`n_tail_changed`（信号读集变了 = 会让已 settle 日改分）/ `n_prefix_sliding_only`（纯窗口滑动）/ `n_prefix_deep_changed`（尾窗之下的历史被改）。
   `n_tail_changed` 对一个文件有两种来路：**读行被改写**（`n_rows` 不变）或 **读行被挤出窗口**（`n_rows` 减少；summarise 会打「注意 cache/fundamentals」一行）。两者都该看，别把后者当无害。
   尾窗口径（b823 1b67a97 → 本次修订）：val 末 132 行；forecast 末 12 行；**fundamentals = NOTICE_DATE 末 9 行 ∪ REPORTDATE 末 10 行，各带同日并列整组**（be32#1236 / 5c41#1252：信号按 REPORTDATE 取行、NOTICE_DATE 有并列，旧的单键 ND 末 9 行在 129,700 对里漏 1,026 对读行；多键口径 0 漏）。指纹与文件内行序无关（同日并列行按内容排序）。
+- **`cache/fund` 的 `n_file_changed` 每天 08:20 后必变，不能读作漂移**：810f 的 daemon 每日 08:20 增量重建 9 个文件（`fflow`/`rzrq` 日频追加，
+  01-02 实测 8/9 被重写），而 `signal_inputs_anchor` 对该目录**只记整文件 sha、没有前缀/尾窗**。要看的是「asof 可见行 sha 变没变」——
+  用 `python3 code/fund_visible_diag.py <asof>`（只读）：追加 `date>asof` 的行 → 可见 sha 不变；改写/删除 `date<=asof` 的行 → 变（会让已 settle 日改分）。
+  12-31 基线在 `data/diag/fund_visible_rows_20261231.json`。这条通道 12 路、权重 0.18731；实例：`dividend_dps` 01-02 重建把 3 只 2025 分红行日期改写
+  → `cc80__dy` 3/200 改值、12-31 的 `c` +1.29e-04（见 `reports/2027-01-02-cache-fund-visible-rows-gap.md`）。
 - 两处标签目录（`data/labels`、`data/p2/labels`）都要在 `upstream_drift_audit` 输出里看到；任何非浮点级漂移 → `reports/` + `failures.md` + 人工裁决，**不静默改数**。
 - 首周（1-04 起）把 `signal_inputs` 段的输出每天都看一眼；见过 2–3 次真实例行追加后再决定是否把「tail 变了」升进 drift 判定。
 
@@ -104,4 +110,4 @@ python3 -m unittest discover -s tests      # 不要 tests.test_x 形式（tests 
 python3 code/snapshot_day.py --all --verify-only
 ```
 
-2027-01-02 基线：157 tests OK；冻结 `20270104-p1-riskgate.md` = `f8752bc7…`、`20270104-p2-ceiling-decomposition.md` = `ee8ff698…`。
+2027-01-02 基线：172 tests OK（162 + fund_visible_diag 10）；冻结 `20270104-p1-riskgate.md` = `f8752bc7…`、`20270104-p2-ceiling-decomposition.md` = `ee8ff698…`。
