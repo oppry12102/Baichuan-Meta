@@ -111,7 +111,8 @@ python3 code/labels.py --all --h 20
   **为什么要有尾窗**：上游 `cache/val` 是「今天−800 天」滚动窗口、`forecast`/`fundamentals` 是 `?limit=12`
   （a94c#1110），每天 16:05 刷新会挤掉最老的行（`window_evicted`，不算修订）→ 全前缀 sha 天天变
   （实测 489/510 个 val 文件）。所以 `drift_check.signal_inputs` 报 `n_tail_changed`（信号看得到的行
-  真被改 = 会让已 settle 日改分）与 `n_prefix_sliding_only`（前缀变但尾窗没变 = 窗口滑动），
+  真被改 = 会让已 settle 日改分）、`n_prefix_sliding_only`（前缀变、尾窗没变、`date<=asof` 行数**减少**
+  = 窗口滑动）与 `n_prefix_deep_changed`（前缀变、尾窗没变、行数**没减** = 尾窗之下的历史被改/补），
   并读 a94c 新建的 `state/cache_revision_events.jsonl`（`upstream_revision_ledger`，只报事实；
   该账 2027-01-02 才存在，之前的修订无留痕）。
   `drift_check` 的 `signal_inputs` 段**只报事实、不进 drift 判定**；旧快照无此文件 → `absent`。

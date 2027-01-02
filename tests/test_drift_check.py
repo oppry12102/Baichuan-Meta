@@ -285,6 +285,36 @@ class DriftCheckTests(unittest.TestCase):
         self.assertEqual(si["tail_changed"][0]["k"], 132)
         self.assertFalse(res["drift"])
 
+    def test_deep_revision_below_tail_is_reported_separately(self):
+        """尾窗没变、前缀变了、行数没减 → 不是窗口滑动，是「尾窗之下的历史被改」（深改）。
+        （滑动必然让 date<=asof 的行数减少；行数不变说明是改写而不是挤出。）"""
+        import hashlib as _h
+        from code.snapshot_day import signal_input_prefix
+        rows = [{"date": f"2025-{m:02d}-{d:02d}", "pe_ttm": 10.0, "total_shares": 100}
+                for m in range(1, 9) for d in range(1, 26)]
+        rows.append({"date": self.asof, "pe_ttm": 10.0, "total_shares": 100})
+        v = self.src / "cache" / "val" / "s1.json"
+        _w(v, {"rows": rows})
+        _w(self.snaps_dir / "signal_inputs_anchor.json", {
+            "asof": self.asof, "created_at_utc": "2027-01-04T14:20:00Z", "not_covered": [],
+            "dirs": {"cache/val": {"available": True, "files": {"s1.json": {
+                "sha256": _h.sha256(v.read_bytes()).hexdigest(),
+                "prefix": signal_input_prefix(str(v), "cache/val", self.asof)}}}}})
+        # 改「尾窗之外」的一条老行（第 1 行，201 行里排第 1，尾窗 k=132 从第 70 行起）
+        rev = [dict(r) for r in rows]
+        rev[0]["total_shares"] = 999
+        _w(v, {"rows": rev})
+        from code.drift_check import check as _check
+        res = _check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        si = res["signal_inputs"]
+        self.assertEqual(si["n_tail_changed"], 0)
+        self.assertEqual(si["n_prefix_deep_changed"], 1)
+        self.assertEqual(si["n_prefix_sliding_only"], 0)
+        self.assertEqual(si["deep_changed"][0]["file"], "s1.json")
+        self.assertEqual(si["deep_changed"][0]["anchor_n_rows"], 201)
+        self.assertEqual(si["deep_changed"][0]["live_n_rows"], 201)
+        self.assertFalse(res["drift"])
+
     def test_upstream_revision_ledger_is_read_only_reported(self):
         """a94c 2027-01-02 新建 state/cache_revision_events.jsonl：只读、只报事实、不猜。"""
         res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))

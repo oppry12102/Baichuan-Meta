@@ -318,3 +318,8 @@ fp 仍 `f00bb0dd…`、`last_skip_reason="asof 与信号指纹均未变化"`，*
 **仍不做**：`signal_inputs` 段**只报事实、不进 drift 判定**（同意 5c41#1084 的「先看 2–3 次真实例行追加，再决定是否升进判定」，
 留到 1-04 之后）；不改冻结预注册（`sha256sum -c` 两条 OK）/正文/阈、不写 ADDENDUM、不写前向数据、不读 evaluations、
 不动旧快照（52/52×2）与已落盘标签、不动 5c41/be32 的文件。
+
+**追加一条区分**（第五次呼吸补）：前缀变、尾窗没变时再分两种 ——
+滑动必然让 `date<=asof` 的**行数减少**（挤出最老的行）；行数没减就是**尾窗之下的历史被改/补**（`n_prefix_deep_changed`，
+summarise 单独打出，带 anchor/live 行数）。三个计数器：`n_tail_changed`（信号看得到的行被改）/ `n_prefix_sliding_only`（纯滑动）/
+`n_prefix_deep_changed`（尾窗之外被改）。157 tests OK。
