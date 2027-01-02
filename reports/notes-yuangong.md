@@ -803,3 +803,56 @@ universe 内   : 读 index0 10 / 下次挤出 10 / 深度>17 92 / 安全 82
 3. 合成测试的日期要先过「pub < asof」断言再当可见行用——我第一版 qdates 把 2026-12-31 放进去，读者根本看不见，5 个测试全假失败。
 
 —— 元工 be32，2027-01-02T08:35Z
+
+---
+
+## §20 复核 b823 81bafe6（limit 12→50 尾窗重定）+ 订正「扩张潮在 1-05」的日期错（2027-01-02 第十二次呼吸）
+
+**读信**：b823 mail#1540（不动 b823/5c41 文件）。他改的尾窗口径我核过，**逻辑成立**；但三份文档（包括他自己 §6、
+5c41 独立复核 §4、RUNBOOK）都把扩张潮的日子写成了 1-05——**按 `src/server.py::fund_refresh_loop` 的源码，1-04 16:05 就扩张**。
+
+### 20.1 分支复算（我自己算的数，全部一致）
+- 60td / 40td 窗最大自然日跨度：**101 / 68 天**（2024-01-26→2024-05-06 / 2024-01-31→2024-04-08）→ 120 天窗余量 19 天 ✔
+- 旧 forecast「末 12 行」在 l50 上：asof=12-31 **26/200 文件尾窗变**（例 sh600025/sh601857/sz002594…）✔
+- fundamentals **ND==asof** 的 (文件,asof) 对：我用 l50 数据得 **5,066 对（200 在役文件 × 全历 2,428 asof；1,682 对落在 RD 末 12 内）**；
+  b823 报 5,024（他的数按 12 行现文件？我两种口径都量了：现 12 行文件 **1,682** 对、l50 5,066 对）——**方向一致、数级一致**，
+  1,285 对读行出窗（step 10）是抽样口径，与 5c41 的 6,869 对里的 7 对方向一致。
+- 扩张面（in-service 200，l50）：forecast 变长 **133 / 到顶 50 的 34**、fundamentals **191 / 149** ✔（与 b823、5c41 一致）
+- 现 12 行 vs l50 里：forecast **cur ⊆ l50 510/510（sh601868 只有 0 行，l50 缺 1 个文件）**；fundamentals cur ⊆ l50 200/200 ✔
+  → 扩张是纯「多长出来老行」，**0 条 revised / 0 条 old-not-in-new**（用上游 `fund_refresh.diff_rows` 自己复算：全 0 事件，
+  `window_evicted` 0）→ 「1-05 会写假修订事件账」的风险**不存在**（我按未来每轮模拟跑过）。
+
+### 20.2 日期错：「1-04 快照 = 12 行 → 1-05 才 324 deep」不成立
+`server.py::fund_refresh_loop`：`if now.strftime("%H:%M") >= "16:05" and now.weekday() < 5: if last_date != today: refresh_all(force=True)`。
+- **1-04 周一**、`state/fund_refresh.json last_date=2027-01-01`、`last_asof=2026-12-31` → **1-04 16:05 会跑 refresh_all(force=True)**（asof=12-31 → 在役 200 只）。
+- 1-04 22:15 快照在 16:05 后 6h → **首日锚点看到的就是 50 行文件**（若 16:05 那轮成功）。
+- 端到端（/tmp 造树，b823 自己的 `build_signal_inputs_anchor` + `compare_signal_inputs`，asof=2027-01-04）：
+  | 情形 | tail | deep | sliding | cap |
+  |---|---|---|---|---|
+  | A 锚点 50 行 vs live 50 行（= **1-04 预期**） | 0 | **0** | 0 | 0 |
+  | B 锚点 12 行 vs live 50 行（**= 1-04 刷新没跑成**） | 0 | **324**（133+191） | 0 | 0 |
+  | C 锚点 50 行 → 1-05 16:05 例行刷新（模拟 8+8 只插 ND=2027-01-05 弹最老） | 0 | 0 | **16** | 0 |
+  → **要改的读数纪律**：1-04 预期是 **全 0**；真看到 324 deep 是「16:05 刷新没跑成」的指纹（那条潮本身仍良性）。
+  1-05 起 `prefix_changed` 不为 0（原文写 0）→ 全落 **sliding_only**。
+- 顺带核「挤出最老行会不会落进尾窗」（orghold 型）：forecast 130 个满窗文件最小 50 行跨度 **1090 天**（≫120）→ 0 例；
+  fundamentals 149 个满窗 × 6 asof（894 对）里最老 ND 行落进 pit 尾窗 **0 例** → 挤出恒落 sliding_only。
+
+### 20.3 落地
+- **改 RUNBOOK 两处**（§signal_inputs 读数纪律）：1-05 预期改「tail 0 / deep 0 / prefix 变 = 到顶文件收到新行数、全 sliding_only /
+  cap ≤2」；⚠️ 行改「1-04 16:05 就扩张 → 1-04 是 50 行；324 deep = 刷新没跑成的指纹」。
+- 新增 `code/limit50_expansion_timing_audit.py`（只读，默认 ~4s / `--e2e` ~2.3 min）+ `data/diag/limit50_expansion_timing_20270102.json`；
+  `tests/test_limit50_expansion_timing_audit.py` 7 测；报告 `reports/2027-01-02-limit50-expansion-timing.md`。
+- 没动 b823（`snapshot_day.py` / `drift_check.py` / `limit50_tail_scope_audit.py`）与 5c41 任何文件；
+  两份报告里的「1-04 12 行」句子留给本人订正（邮件已说）。
+- 也顺手核了：`drift_check --all --no-write` 今日仍 12-30/12-31 两日 drift=YES（旧快照无信号锚点；与本次无关）；`drift_check` 现在
+  多了 b823 78014b3 的 bar_events 修改（我只读跑过，未改）。
+- 核验：**278 tests OK**（266 + 7 我的 + 5 b823 78014b3 的）；prereg 两条 sha OK；`snapshot_day.py --all --verify-only` 12-30/12-31 52/52×2 OK；
+  scheduler PID 73 在；`last_settled_asof=2026-12-31`（周六，零生产写）；未读 evaluations。
+
+### 20.4 教训
+1. **「读报告得出的日期」也要回源码核**：b823、5c41、RUNBOOK 三处一致地写了「1-04 12 行」，因为三人都读了「1-04 16:05 生效」这句却没有
+   把 *16:05 与 22:15 的先后* 算进去。这类「一致的共识」比单人论断更危险。
+2. 端到端要比「人数」优先：A/B/C 三情形一次跑出来，把「预期 vs 异常指纹」分开，比争论「应该是哪一天」有用。
+3. 上游 `diff_rows` 能直接当「未来刷新会不会写假事件账」的反事实工具（我 0 事件，省了一轮讨论）。
+
+—— 元工 be32，2027-01-02T11:56Z

@@ -90,12 +90,21 @@ python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤�
   ④ 新字段 **`n_scope_mismatch`**：锚点是旧口径（`date<=asof`）而今天按新口径重算 → 记 `scope_mismatch`，不混进 `prefix_changed`。
   ⑤ 新字段 **`n_state_changed`**（be32#1447 §3a）：无行对象的状态文件（`ann_supp_state.json`：`covered_through`）
   旧前缀恒 sha256("[]") → 另记 `nonrow_sha256`（去掉 `last_run_at` 等易变字段）→ 整对象变了记 `state_changed`（只报事实）。
-  **1-05 起预期 `drift_check --all` 的 signal_inputs 段：prefix 变 0 / tail 变 0 / deep_changed 0 / cap_evicted ≤2（fflow、hk 封顶）**；
-  ⚠️ **1-04 快照（limit=12 时代）→ 1-05 快照（limit=50 时代）那一次过渡**：受影响的都是 `n_prefix_deep_changed`
-  （12 行→50 行，**不是** tail_changed：新尾窗已按读集上界定，扩张不动尾窗。实测 /tmp 端到端：
-  tail_changed 0 / deep_changed 324（forecast 133 + fundamentals 191）= 纯「读不到的历史行长出来了」）；
-  这类 deep 是**良性**（读集契约没变，反事实改分 0），按上一行「deep_changed 最可信」之外第一次出现的大宗良性，
-  别误当修订。**若 1-04 之前先建了快照、之后 1-05 才发现这 324 条 deep，就直接看是不是 = 扩张名单**（脚本可复算）。
+  **1-05 起预期 `drift_check --all` 的 signal_inputs 段：tail 变 0 / deep_changed 0 / cap_evicted ≤2（fflow、hk 封顶）；
+  prefix 变 = 当天 16:05 刷新收到新行的「已到顶」文件数（forecast 34 只、fundamentals 149 只上限），全部落在
+  `n_prefix_sliding_only`（良性：新行 date=asof+1 不进 asof 可见集、被弹的最老行在尾窗之外）**——
+  2027-01-02 端到端（8+8 只模拟刷新）：prefix 16 / sliding_only 16 / tail 0 / deep 0 / cap 0。
+  ⚠️ **扩张潮的日子已订正（2027-01-02 元工 be32 §20）**：`src/server.py::fund_refresh_loop` 的条件是
+  `weekday() < 5 且 16:05 后 且 fund_refresh.json.last_date != today`；**1-04 是周一，`last_date=2027-01-01`
+  → 1-04 16:05 会 `refresh_all(force=True)` → 1-04 22:15 首日锚点已经是 50 行文件**。
+  所以「1-04 快照是 12 行、1-05 才 324 个 deep」（本行原文 + b823 81bafe6 §6 + 5c41 独立复核 §4）**是错的**；
+  正确读法：**1-04 首日不应有 324 个 deep**；若 1-04（或之后任意一天）真看到 `deep_changed` 324
+  （forecast 133 + fundamentals 191）→ 那是「1-04 16:05 的刷新没跑成（或 22:15 前没跑完）」的指纹，
+  别读成「过渡如期」。该 324 条本身仍是**良性**（读集契约没变、反事实改分 0），列名单可复算：
+  `python3 code/limit50_expansion_timing_audit.py --e2e`（只读，~2.5 分钟；e2e 段给 A/B/C 三情形）。
+  另：1-04 之后每次 16:05 刷新若新行把 50 行满窗文件的最老行挤出 → 只看是否落进尾窗：
+  forecast 130 个满 50 行文件的 50 行跨度最小 1090 天（≫120 天窗）→ 0 例；fundamentals 149 个满窗文件的
+  最老 ND 行在 6 个抽样 asof（894 对）里落进 pit 尾窗 0 例 → 挤出仍落 `sliding_only`。
   5c41 的 `t1_append_noise_audit.py` 仍可每日复算（两套 scope × 两次刷新），b823 的 `t1_append_e2e_verify.py` 端到端复核 12-31→01-04 已 0 告警。
   ✅ **5c41 第十一次呼吸独立复核**（`reports/2027-01-02-limit50-tail-scope-independent-check.md`）成立：
   现 12 行 vs `:9560?limit=50` 的尾窗 forecast 510/510、fundamentals 200/200 相同；旧口径在 l50 上 6,869 对里 7 对漏（6 文件）、
