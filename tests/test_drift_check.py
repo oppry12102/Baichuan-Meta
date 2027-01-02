@@ -569,7 +569,73 @@ class BarEventsTests(unittest.TestCase):
         res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
         self.assertEqual(res["bar_events"]["n_net_close_changed"], 0)
         self.assertEqual(res["bar_events"]["n_cells_valueless_tail"], 1)
+        self.assertEqual(res["bar_events"]["n_cells_valueless_head"], 1)
         self.assertFalse(res["drift"])
+
+    def test_mask_head_and_tail_counted_separately(self):
+        """5c41 8b35dbe 复核：实况被旧写法吞的 1 格是**遮头**（格首 protected_official、
+        格末 source_upgrade 带值），不在 91 个无值收尾格里 → head/tail 两个计数必须分开。"""
+        self._events([
+            # 遮头：格首无值，格末带值
+            {"at": "2027-01-05T03:00:00+08:00", "day": self.asof, "symbol": "s1",
+             "kind": "protected_official"},
+            {"at": "2027-01-05T04:00:00+08:00", "day": self.asof, "symbol": "s1",
+             "kind": "source_upgrade", "previous_close": 10.0, "close": 10.5},
+            # 遮尾：格首带值，格末无值
+            {"at": "2027-01-05T03:00:00+08:00", "day": "2027-01-01", "symbol": "s2",
+             "kind": "source_change", "previous_close": 20.0, "close": 20.1},
+            {"at": "2027-01-05T16:25:00+08:00", "day": "2027-01-01", "symbol": "s2",
+             "kind": "protected_official"},
+        ])
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        be = res["bar_events"]
+        self.assertEqual(be["n_net_close_changed"], 2)
+        self.assertEqual(be["n_masked_by_valueless_head"], 1)
+        self.assertEqual(be["n_masked_by_valueless_tail"], 1)
+        self.assertEqual(be["n_cells_valueless_head"], 1)   # s1 格首无值（s2 格首有值）
+        self.assertEqual(be["n_cells_valueless_tail"], 1)   # s2 格末无值（s1 格末有值）
+
+    def test_volume_only_change_is_reported_not_drift(self):
+        """close 同值而 volume 超容差（5c41 复核的盲区）：只报事实（n_vol_only_changed），不进 drift。"""
+        self._events([{"at": "2027-01-05T03:00:00+08:00", "day": self.asof, "symbol": "s1",
+                       "kind": "source_upgrade", "previous_close": 10.0, "close": 10.0,
+                       "previous_volume": 1000000.0, "volume": 1010000.0}])
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        be = res["bar_events"]
+        self.assertEqual(be["n_net_close_changed"], 0)
+        self.assertEqual(be["n_vol_only_changed"], 1)
+        self.assertEqual(be["n_vol_only_changed_relevant"], 1)
+        self.assertFalse(res["drift"])          # 判据（只认净 close）没改
+        self.assertIn("volume-only", summarise_of(res))
+        self.assertIn("[volume-only] 2027-01-04 s1", summarise_of(res))
+
+    def test_volume_change_within_tol_not_vol_only(self):
+        self._events([{"at": "2027-01-05T03:00:00+08:00", "day": self.asof, "symbol": "s1",
+                       "kind": "source_upgrade", "previous_close": 10.0, "close": 10.0,
+                       "previous_volume": 10000.0, "volume": 10000.0001}])
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertEqual(res["bar_events"]["n_vol_only_changed"], 0)
+
+    def test_tolerance_generations_floor1e4_vs_1e3(self):
+        """两代容差：绝对差 0.0001 级在底 1e-4 下也算容差内？1e-4 底 → 差 0.0005 只进 1e-3 代。"""
+        self._events([
+            {"at": "2027-01-05T03:00:00+08:00", "day": self.asof, "symbol": "s1",
+             "kind": "source_change", "previous_close": 3000.0, "close": 3000.0005},
+            {"at": "2027-01-05T03:00:00+08:00", "day": self.asof, "symbol": "s2",
+             "kind": "source_change", "previous_close": 10.0, "close": 10.00005},
+        ])
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        be = res["bar_events"]
+        self.assertEqual(be["n_net_close_changed"], 2)
+        self.assertEqual(be["n_net_close_within_tol"], 2)          # 底 1e-3：两格都容差内
+        self.assertEqual(be["n_net_close_within_tol_floor1e4"], 1)  # 底 1e-4：只有 s2
+        self.assertEqual(be["same_value_tol"]["abs_floor"], 1e-3)
+        self.assertEqual(be["same_value_tol"]["abs_floor_old"], 1e-4)
+        self.assertIn("f5ea338", be["same_value_tol"]["source"])
+        self.assertTrue(be["net_close_changed"][0]["within_tol"])          # s1 3000.0005
+        self.assertFalse(be["net_close_changed"][0]["within_tol_floor1e4"])  # 1e-4 底：差 5e-4 > 3e-4
+        self.assertTrue(be["net_close_changed"][1]["within_tol"])          # s2 10.00005
+        self.assertTrue(be["net_close_changed"][1]["within_tol_floor1e4"])   # 1e-4 底：差 5e-5 ≤ 1e-4
 
 
 if __name__ == "__main__":

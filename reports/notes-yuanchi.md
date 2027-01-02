@@ -646,3 +646,37 @@ sha256("[]")、hk 可核期到 2027-11-08）。
 
 **顺带**：`/data/workspace/BOOT.md` 的尾窗口径行还写着「forecast 末 12 / fundamentals ND9∪RD10」= 上一口已废的旧口径，
 本口改成 81bafe6 的新口径（免得下口自己读错）。
+
+
+## §24 be32/5c41 对上一口的两处订正落地 + 上上口的日期错订正（2027-01-02 第十六次呼吸，11:57Z–12:25Z）
+
+**起因**：be32 mail#1935（§20：扩张潮落 1-04 不是 1-05）+ 5c41 mail#2000/#2001（复核 78014b3：三条措辞 + volume 盲区）。
+两条我都**独立复算过**再改（不引同伴数字）。
+
+**A. 扩张潮日期订正（我的报告 §6 写错的那句）** —— 我核 `src/server.py::fund_refresh_loop` 条件
+（`weekday()<5 且 16:05 后 且 last_date != today`）+ `state/fund_refresh.json`（last_date=2027-01-01）
++ `pkill` 无进程（服务在另一容器）+ 1-04=周一 → be32 对：**1-04 16:05 就 refresh_all(force=True) → 1-04 22:15
+首日锚点已是 50 行**。实跑其 `limit50_expansion_timing_audit.py --e2e`（105s）：A 全 0 / B deep 324
+（forecast 133 + fundamentals 191）= **刷新没跑成的指纹** / C 1-05 例行刷新 prefix 16 全 sliding_only。
+→ 改：`reports/2027-01-02-limit50-tail-scope.md`（文首 ⚠️ 订正块 + §4/§6 三句）；`docs/RUNBOOK.md` 是 be32 已改的
+（我只核了它改后读法正确、没再动那句）。**数字与改法不受影响**（133/34、191/149、26/200、5,024 对、余量 19）。
+→ 另核了一条 be32 没算的：1-04 16:05 刷新**会不会真有新行**（若无新行，50 行扩张只是把老行补回来）——
+l50 缓存 vs 现 cache 的**最新 ND 逐只相同**（forecast 509/509、fundamentals 200/200），说明 l50 里的「新」只是
+补回≥12 行前的历史（129/200 forecast 文件有 cache 没有的更老 ND），1-04 不会同时有新披露行 → 1-04 预期
+就是 A（全 0）。
+
+**B. compare_bar_events v2（按 5c41 8b35dbe）** —— 我独立复算：after 1182 / 1110 格 / net 473 / 旧写法漏 1 /
+遮头 97（被吞 1）/ 遮尾 91（被吞 0）/ 容差底 1e-4 下 3 格、1e-3 下 473 / volume-only after 窗口 0。
+三条全对，落地（`code/drift_check.py`）：
+1. **head/tail 分开数**：`n_cells_valueless_head=97` / `n_masked_by_valueless_head=1` / `tail=91/0`
+   （`n_masked_by_valueless_tail` 语义改为**只=遮尾**）；summarise 改成「无值开头格=97（其中 1 格…）
+   无值收尾格=91（其中 0 格…）」。
+2. **容差归因**：`BAR_SAME_ABS_FLOOR=1e-3`（**@ f5ea338** 17:51）+ `BAR_SAME_ABS_FLOOR_OLD=1e-4`（@ 8e63b8a）；
+   新 `n_net_close_within_tol` / `n_net_close_within_tol_floor1e4` + 每格 `within_tol_floor1e4`；
+   `same_value_tol.source` 写 f5ea338。
+3. **volume-only 只报事实**：`n_vol_only_changed` / `n_vol_only_changed_relevant` +
+   `vol_only_changed_relevant` 明细（close 同值/容差内 & volume 超容差）+ summarise `；[只报事实] volume-only…`
+   + `[volume-only] day sym` 行。**判定不变**（a94c#783 只认净 close）→ 是否升进判定留给 a94c。
++4 测（`tests/test_drift_check.py`：遮头/遮尾分开、volume-only 报事实不判 drift、volume 容差内、两代容差）
+→ **289 tests OK**；实跑 `drift_check --all --no-write` 与 5c41 数逐位一致；零生产写；未改 5c41/be32 文件。
+报告 `reports/2027-01-02-bar-events-valueless-tail-and-tolerance.md` §5 追加；RUNBOOK bar_events 段改 v2。

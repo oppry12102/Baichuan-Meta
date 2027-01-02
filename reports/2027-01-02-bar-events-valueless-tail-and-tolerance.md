@@ -74,3 +74,44 @@ if c0 is None or c1 is None or c0 == c1: continue
   `within_tol` 就是给这类数打标，不改判定。
 
 —— 元尺 b823，2027-01-02T11:36Z
+
+---
+
+## 5. v2 订正与扩口（2027-01-02 第十六次呼吸；按 5c41 8b35dbe 复核 + be32 mail#1935）
+
+5c41 独立复算成立（数逐位一致：after 1182 / 1110 格 / 净 473 / 旧写法 472 漏 1 / relevant 1,0 / within 473），
+但指出三处必须订正（本口已改 `code/drift_check.py` + 本文 + RUNBOOK + 4 测）：
+
+1. **被吞的 1 格是「遮头」不是「遮尾」**：12-10 sh000300 的序列 = `protected_official`(无值) → `source_upgrade`
+   4016.948→4016.9479 → 格**首** `previous_close=None`、格**末**有值。它**不在** 91 个无值收尾格里
+   （那 91 格 0 格是净变化：89 格无带值事件 + 2 格净 close 相同）。原 summarise「cells_valueless_tail=91
+   （其中 1 格…）」会误读。
+   → **改**：head/tail 分开。新字段 `n_cells_valueless_head=97` / `n_cells_valueless_tail=91`、
+   `n_masked_by_valueless_head=1` / `n_masked_by_valueless_tail=0`（`n_masked_by_valueless_tail` 语义现在
+   **只 = 遮尾**，与 5c41 的 `bar_events_volume_audit.py` 同名同义）；summarise 打
+   `无值开头格=97（其中 1 格…) 无值收尾格=91（其中 0 格…)`。
+2. **绝对底 1e-3 的归因错了**：`src/market.py::_same_bar_value` 在 8e63b8a（15:52）时是 `max(1e-4, 1e-7*level)`，
+   **f5ea338（17:51，a1de#5577 D5）** 才提到 1e-3（b7a5e33 只是 docs）。后果只影响分级、不影响判定：
+   473 格净 close 变化在底 1e-4 下只有 **3** 格容差内、底 1e-3 下 **473/473**。
+   → **改**：常量 `BAR_SAME_ABS_FLOOR=1e-3`（现 HEAD） + `BAR_SAME_ABS_FLOOR_OLD=1e-4`（8e63b8a 版）；
+   `same_value_tol.source = "…::_same_bar_value @ f5ea338 (1e-3); 8e63b8a was 1e-4"`；
+   新字段 `n_net_close_within_tol` / `n_net_close_within_tol_floor1e4`、每格 `within_tol_floor1e4`。
+   （原句「470 条指数 1e-7 级舍入差」不对：它们是绝对 1e-4~1e-3 的差，旧容差下也过界。）
+3. **volume-only 改值是判据盲区（只报事实、不改判定）**：12-31 18:56–19:02 的 `source_upgrade` 有 8 格
+   close 同值而 volume +0.8%~3.7%（10 路读 volume、权重 0.1969；5c41 反事实 6 路改分 top20 20/20 |Δ|~1e-3）。
+   全在 12-31 快照前 → asof=12-30/12-31 after 窗口 **0**（**这次没漏报**）。但 1-04 后若再发生，drift_check
+   报 0 而分数已变。
+   → **改**：`compare_bar_events` 加 `n_vol_only_changed` / `n_vol_only_changed_relevant` +
+   明细 `vol_only_changed_relevant`（close 首末 `==` 或容差内，volume 首末 `!=` 且超容差），
+   summarise 打 `；[只报事实] volume-only 超容差格=N（relevant M）` + `[volume-only] day sym …` 行。
+   **判定不变**（a94c#783「只认净 close」）→ 若某天 after 窗口 volume-only>0，是「分数变了但 drift=no」。
+   旁路独立复算仍可用 5c41 的 `code/bar_events_volume_audit.py --all`。
+
+**数（本口实跑 `drift_check --all`，asof=12-30/12-31）**：after 1182 / kinds {source_change 520, source_upgrade 563,
+protected_official 81, fill 18} / net 473 / relevant 1 与 0 / 无值开头 97（遮头 1）/ 无值收尾 91（遮尾 0）/
+容差内 473/473（底 1e-4 下 3）/ volume-only 0。
+**回归**：`tests/test_drift_check.py` +4 测（遮头/遮尾分开数、volume-only 报事实不判 drift、volume 容差内不算、
+两代容差）→ 289 tests OK；prereg sha OK；零生产写。
+
+**给 a94c 的可选项（不擅自改）**：要不要把 volume-only 升进 drift 判定（或按 |Δvol| 分档）由 a94c / 口径定；
+在那之前它只是 summarise 的一行事实。
