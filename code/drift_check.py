@@ -417,8 +417,8 @@ def compare_signal_inputs(snap_dir, src, asof):
     a = _load(ap)
     out = {"available": True, "anchor_created_at_utc": a.get("created_at_utc"),
            "not_covered": a.get("not_covered"), "dirs": {}, "prefix_changed": [],
-           "tail_changed": [], "deep_changed": []}
-    n_file = n_pre = n_tail = n_slide = n_deep = n_missing = n_new = n_pre_nt = 0
+           "tail_changed": [], "deep_changed": [], "cap_evicted": []}
+    n_file = n_pre = n_tail = n_slide = n_deep = n_missing = n_new = n_pre_nt = n_cap = 0
     # 主组（cache/*）用 signal_input_prefix；补充组（d624 / local_state）用 extra_input_prefix，
     # 其余逻辑同构（整文件 sha 变了才去解析前缀，省时）。
     groups = [(rel, d, False) for rel, d in (a.get("dirs") or {}).items()]
@@ -426,7 +426,7 @@ def compare_signal_inputs(snap_dir, src, asof):
     for rel, d, is_extra in groups:
         base = d.get("root") if is_extra else os.path.join(src, rel)
         files = d.get("files") or {}
-        c = m = n = pc = tc = sc = dc = nt = 0
+        c = m = n = pc = tc = sc = dc = nt = ce = 0
         for name, want in sorted(files.items()):
             fp = os.path.join(base, name)
             if not os.path.isfile(fp):
@@ -440,6 +440,26 @@ def compare_signal_inputs(snap_dir, src, asof):
                 got = extra_input_prefix(fp, rel, asof) if is_extra else signal_input_prefix(fp, rel, asof)
                 if got is None and (wp.get("kind") == "fund_visible_rows" or rel == "cache/fund"):
                     got = fund_visible_prefix(fp, rel, asof)   # cache/fund：逐 symbol 可见行
+                # 口径升级保护（2027-01-02 第九次呼吸）：锚点是旧口径（date<=asof）而今天按新口径
+                # （date<asof）重算 → sha 必然不同，但那是**口径差**不是修订。如实记 scope_mismatch，
+                # 不混进 prefix_changed（旧锚点无 date_cmp 字段 → 视作 le）。
+                if isinstance(wp, dict) and isinstance(got, dict) and (
+                        (wp.get("date_cmp") or "le") != (got.get("date_cmp") or "le")):
+                    out.setdefault("scope_mismatch", []).append({
+                        "dir": rel, "file": name,
+                        "anchor_scope": wp.get("scope"), "live_scope": got.get("scope")})
+                    continue
+                # be32#1447 §3a：无行对象的 state 文件（ann_supp_state.json：covered_through 等）前缀恒为
+                # sha256("[]") → 不能靠 prefix 看它推进；另比 nonrow_sha256（去易变字段后的整对象 sha）。
+                if isinstance(wp, dict) and isinstance(got, dict) and wp.get("nonrow_sha256") \
+                        and got.get("nonrow_sha256") and wp.get("nonrow_sha256") != got.get("nonrow_sha256") \
+                        and (not got or got.get("sha256") == wp.get("sha256")):
+                    out.setdefault("state_changed", []).append({
+                        "dir": rel, "file": name,
+                        "anchor_nonrow_sha": wp.get("nonrow_sha256"),
+                        "live_nonrow_sha": got.get("nonrow_sha256"),
+                        "scope": wp.get("nonrow_scope")})
+                    continue
                 if not got or got.get("sha256") != wp.get("sha256"):
                     pc += 1
                     if len(out["prefix_changed"]) < 40:
@@ -462,11 +482,25 @@ def compare_signal_inputs(snap_dir, src, asof):
                             # 只有 WINDOW_EVICTS_BENIGN（val 滚动窗 / forecast,fundamentals limit=12）才把
                             # 「行数减少」读作良性滑动；其余组（d624、local_state）行数减少也可能是日期后移/改写
                             # → 一律记 deep_changed（be32 §15.3：deep_changed 是 extra 组最可信的告警）。
+                            # 2027-01-02 第九次呼吸（5c41#1421/#1436 的 C）：**封顶挤出**单独一类。
+                            # 有 per-symbol 尾窗的组（cache/fund 六文件、hk per-code k=40）在「行数减少 且
+                            # 尾窗未变」时，被挤掉的行全在尾窗之外 = 信号读集没动（fflow KEEP_FF=320 挤出
+                            # 深度 320 那行、hk KEEP=250 挤出深度 250 那根）→ 记 cap_evicted，不冒充 deep_changed。
+                            # 只报事实、不进 drift 判定；若尾窗也变了则走上面的 tail_changed（那才可能是读集变了）。
                             ar = wp.get("n_rows")
                             lr = (got or {}).get("n_rows")
                             if rel in WINDOW_EVICTS_BENIGN and isinstance(ar, int) \
                                     and isinstance(lr, int) and lr < ar:
                                 sc += 1
+                            elif isinstance(ar, int) and isinstance(lr, int) and lr < ar:
+                                ce += 1
+                                if len(out["cap_evicted"]) < 40:
+                                    out["cap_evicted"].append({
+                                        "dir": rel, "file": name,
+                                        "anchor_n_rows": ar, "live_n_rows": lr,
+                                        "anchor_tail_sha": wt.get("sha256"),
+                                        "live_tail_sha": gt.get("sha256"),
+                                        "per_sym_k": wt.get("per_sym_k")})
                             else:
                                 dc += 1
                                 if len(out["deep_changed"]) < 40:
@@ -493,6 +527,7 @@ def compare_signal_inputs(snap_dir, src, asof):
                             "n_prefix_changed": pc, "n_tail_changed": tc,
                             "n_prefix_sliding_only": sc, "n_prefix_deep_changed": dc,
                             "n_prefix_changed_no_tail": nt,
+                            "n_cap_evicted": ce,
                             "n_missing_now": m, "n_new_since": n}
         n_file += c
         n_pre += pc
@@ -500,12 +535,16 @@ def compare_signal_inputs(snap_dir, src, asof):
         n_slide += sc
         n_deep += dc
         n_pre_nt += nt
+        n_cap += ce
         n_missing += m
         n_new += n
     out.update({"n_file_changed": n_file, "n_prefix_changed": n_pre,
                 "n_tail_changed": n_tail, "n_prefix_sliding_only": n_slide,
                 "n_prefix_deep_changed": n_deep, "n_prefix_changed_no_tail": n_pre_nt,
+                "n_cap_evicted": n_cap,
                 "n_missing_now": n_missing, "n_new_since": n_new})
+    out["n_scope_mismatch"] = len(out.get("scope_mismatch") or [])
+    out["n_state_changed"] = len(out.get("state_changed") or [])
     out["upstream_revision_ledger"] = read_upstream_revision_ledger(src)
     return out
 
@@ -608,9 +647,25 @@ def summarise(res):
                      f"（= 信号读集变了：行被改写，或读行被挤出窗口；会让已 settle 日改分）；点时前缀被改写 {si['n_prefix_changed']} 个"
                      f"（其中 {si.get('n_prefix_sliding_only', 0)} 个仅窗口滑动（只对 val/forecast/fundamentals）、"
                      f"{si.get('n_prefix_deep_changed', 0)} 个 deep_changed（尾窗之下的历史被改；"
-                     f"其中 {nt_only} 个来自无尾窗组 cache/fund、d624/ann、ann_supp：asof 可见行被改/删/补））、"
+                     f"其中 {nt_only} 个来自无尾窗组 d624/ann、ann_supp（无 per-symbol 尾窗，全可见前缀即判定）；"
+                     f"cache/fund 六文件另有 per-symbol 尾窗、行数减少→cap_evicted）、"
                      f"整文件变化 {si['n_file_changed']} 个（{per}），现缺 {si['n_missing_now']}，"
                      f"新增 {si['n_new_since']}")
+        if si.get("n_cap_evicted"):
+            lines.append(f"    cap_evicted {si['n_cap_evicted']} 个：有 per-symbol 尾窗的组里行数减少、"
+                         f"尾窗未变 → 被挤掉的行全在信号读集之外（封顶挤出，不是读集变了）")
+            for x in (si.get("cap_evicted") or [])[:5]:
+                lines.append(f"      {x['dir']}/{x['file']}: 行数 {x['anchor_n_rows']}→{x['live_n_rows']} "
+                             f"per_sym_k={x.get('per_sym_k')} 尾窗 sha 未变")
+        if si.get("n_state_changed"):
+            lines.append(f"    state_changed {si['n_state_changed']} 个：无行对象的状态文件（如 ann_supp_state.json "
+                         f"covered_through）整对象 sha 变了（去易变字段）→ 只报事实")
+            for x in (si.get("state_changed") or [])[:5]:
+                lines.append(f"      {x['dir']}/{x['file']}: nonrow sha "
+                             f"{str(x['anchor_nonrow_sha'])[:12]}→{str(x['live_nonrow_sha'])[:12]}")
+        if si.get("n_scope_mismatch"):
+            lines.append(f"    scope_mismatch {si['n_scope_mismatch']} 个：锚点是旧口径（date<=asof）、"
+                         f"今天按新口径（date<asof）重算 → 那是口径差不是修订（不混进 prefix_changed）")
         for x in (si.get("tail_changed") or [])[:5]:
             at, lt = x.get("anchor_tail") or {}, x.get("live_tail") or {}
             if x.get("k") is not None:

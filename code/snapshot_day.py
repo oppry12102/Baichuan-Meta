@@ -109,6 +109,11 @@ SIGNAL_INPUT_DIRS = ("cache/val", "cache/forecast", "cache/fund", "cache/fundame
 # 都在本仓之外、都不进 ctx —— 上游改了它们同样不会改 registry / signal.py sha / meta 行为字段，
 # 却会改分。只记「整文件 sha + 点时前缀（date<=asof 的行）+ 尾窗」，**不拷内容**。
 # d624 是 510 只 × 2 目录（ann/ev），整库 89MB；按文件记 sha 即可（一个 symbol 一个文件）。
+# 2027-01-02 第九次呼吸（5c41#1421/#1436）：extra 组的 prefix 口径从 `date<=asof` 收紧为 **`date<asof`**。
+# 理由：这三类读者都只读严格 `<asof` 的行 —— 4741 的 `_ft_list`/`_ev_groups` 里，date==asof 的公告
+# 落在交易日索引 j=g 而 v=bisect_right(cal,d)=g+1 → lo=max(j,v,g0)=g+1 > hi=g → 当日公告对当日分数贡献 0
+# （只影响次日起的「首发」判据）；e62e 只读 `date <= cal[g-1]`（滞后一个 A 股交易日）。
+# 旧口径下「次日刷新补上 date==asof 的行」会每天改 prefix → 假警报（5c41 t1_append_noise_audit）。
 EXTRA_INPUT_GROUPS = {
     # d624 与 stock-live 同级（<share>/d624/…）；用 __dir__ 前缀表示「src 的上一级」→ 临时目录彩排也能测
     # d624/ann 不切尾窗（2027-01-02 第七次呼吸；be32 §15 b7ac192 + 5c41 extra_tail_margin_audit）：读它的
@@ -116,21 +121,22 @@ EXTRA_INPUT_GROUPS = {
     # tail-200（2,509 行），抬到 2400(=文件封顶) 才 0 漏（恒等式，不是论证）→ 尾窗盖不住读集。
     # 改用「全可见历史前缀」（date<=asof 全部行）作指纹：任何可见行被改/删/补都变 prefix（d624 已停更，
     # 无窗口滑动噪声）→ drift_check 记 deep_changed(no_tail)。
-    "d624/ann": {"root": "__dir__d624/ann", "key": "date", "tail_k": None},
+    "d624/ann": {"root": "__dir__d624/ann", "key": "date", "tail_k": None, "scope": "lt"},
     # d624/ev：读集 age∈[0,80) 交易日，全期 max 深度 40 → k=60 够（余量 20）。
-    "d624/ev": {"root": "__dir__d624/ev", "key": "date@list0", "tail_k": 60},
+    "d624/ev": {"root": "__dir__d624/ev", "key": "date@list0", "tail_k": 60, "scope": "lt"},
     # ann_supp 是「多股票同文件 + 逐日累积」（无淘汰）：尾窗无论怎么切都不等于读集（4741 的首发判据要
     # 回看同模板上一条，合并表深度可达 782；per-symbol k=12 只是当天行数、余量 0）→ 不切尾窗，
     # 用全可见前缀（文件小：231 行/76 只；追加 date>asof 的行不改前缀）→ 任何可见行被改/删都变 prefix。
     "signals/4741__evt_first/local_state": {"root": "__src__signals/4741__evt_first/local_state",
-                                            "key": "date@list0.dict", "tail_k": None},
+                                            "key": "date@list0.dict", "tail_k": None, "scope": "lt"},
     "signals/4741__evt_subst/local_state": {"root": "__src__signals/4741__evt_subst/local_state",
-                                            "key": "date@list0.dict", "tail_k": None},
+                                            "key": "date@list0.dict", "tail_k": None, "scope": "lt"},
     # hk_qfq_recent：122 只 H 股同文件、每 code 最多 250 根、每天重写 → 必须 per-code 尾窗。
     # k=40（5c41 多 asof 扫描：全期深度 max 36 = 2026-10-08 00168，H 股在 A 股休市日也有行；
     # be32 §15 的 k=30 只在天数正好时 0 漏，249 个 asof 里 149 个有漏、8.16% 读行）。
     "signals/e62e__ah_premium_chg/local_state": {"root": "__src__signals/e62e__ah_premium_chg/local_state",
-                                                 "key": "date@dates", "per_sym_tail_k": 40},
+                                                 "key": "date@dates", "per_sym_tail_k": 40,
+                                                 "scope": "lt"},
 }
 SIGNAL_INPUTS_NOT_COVERED = ["信号联网取数（如 e62e__ah_premium_chg 的 H 股腾讯行情）"]
 # 只对行结构明确的两类目录做「点时前缀」指纹：只哈希 date <= asof 的行 = 信号在 asof 日可能读到的全部历史。
@@ -177,6 +183,41 @@ WINDOW_EVICTS_BENIGN = ("cache/val", "cache/forecast", "cache/fundamentals")
 # dividend_dps / cashflow_bs 的 NOTICE_DATE 会按方案公告日单调后移）→ 整文件 sha **天天变**，
 # 分不清「例行追加」与「动了 asof 可见行」。这里记「asof 可见行（date<=asof）」的**逐 symbol** 指纹。
 FUND_VISIBLE_DIRS = ("cache/fund",)
+
+# cache/fund 逐文件「读集口径」（2027-01-02 第九次呼吸；5c41#1421/#1436 的 B+D）：
+# 从 1-05 起每天会被上游 08:20 刷新打中 3 次（T+1 追加 + 封顶挤出），而那三行没有一行是信号读得到的
+# （5c41 用我未改动的 build_signal_inputs_anchor + compare_signal_inputs 端到端证实）。
+# 两处修：
+#   ① scope：810f 九路 + bb4b__payout_ratio + 810f__quality_income 全部 **严格 `date<asof`**
+#      （mainflow/margin_cool 源码 `if r[0][:10] >= asof: break`；holder/top10/accrual 按 NOTICE_DATE < asof；
+#       inst_flow/ind_instflow 按「可用日 < asof」）。**例外**：cc80__dy 读 `NOTICE_DATE <= asof`（365 天窗）、
+#       cc80__earnings_quality 读 `nd <= asof` → dividend_dps / deduct_ratio 仍用 `date<=asof`
+#       （否则会漏掉 asof 当日公告的派息档 / 财报档）。
+#   ② per-symbol 尾窗（k = 读深实测 + 10）：全历史 1941 个交易日 asof × 510 只扫描得到的**读深最大值**：
+#      fflow 60（2025-12-15 bj920185）/ rzrq 21 / orghold 7 / holder_num 7 / top10_hold 3 / cashflow_bs 10
+#      → k = 70 / 31 / 17 / 17 / 13 / 20。这样「T+1 追加」在 `<asof` 口径下不可见、
+#      「封顶挤出（fflow KEEP_FF=320 / orghold KEEP_OH=48，挤出的是 320/48 深度那行）」落在尾窗之外
+#      → drift_check 分类为 cap_evicted（行数减少=挤出），不再冒充 deep_changed 告警。
+#      dividend_dps / deduct_ratio 无封顶、读者用 `<=asof` → 不切尾窗（全可见前缀），任何可见行变都是真告警。
+FUND_FILE_SPEC = {
+    "fflow.json": {"scope": "lt", "tail_k": 70, "read_depth": 60, "readers": ["810f__mainflow"]},
+    "rzrq.json": {"scope": "lt", "tail_k": 31, "read_depth": 21, "readers": ["810f__margin_cool"]},
+    "orghold.json": {"scope": "lt", "tail_k": 17, "read_depth": 7,
+                     "readers": ["810f__inst_flow", "810f__ind_instflow"]},
+    "holder_num.json": {"scope": "lt", "tail_k": 17, "read_depth": 7, "readers": ["810f__holder_conc"]},
+    "top10_hold.json": {"scope": "lt", "tail_k": 13, "read_depth": 3,
+                        "readers": ["810f__top10_conc", "810f__ind_top10conc"]},
+    "cashflow_bs.json": {"scope": "lt", "tail_k": 20, "read_depth": 10,
+                         "readers": ["810f__accrual_quality"]},
+    "dividend_dps.json": {"scope": "le", "tail_k": None, "read_depth": None,
+                          "readers": ["cc80__dy(<=asof)", "bb4b__payout_ratio(<asof)",
+                                      "810f__quality_income(<asof)"]},
+    "deduct_ratio.json": {"scope": "le", "tail_k": None, "read_depth": None,
+                          "readers": ["cc80__earnings_quality(<=asof)"]},
+    "industry.json": {"scope": "le", "tail_k": None, "read_depth": None,
+                      "readers": ["810f__ind_top10conc", "810f__ind_instflow", "810f__accrual_quality"]},
+}
+FUND_DEFAULT_SPEC = {"scope": "le", "tail_k": None, "read_depth": None, "readers": []}
 
 
 def sha256_file_str(text, encoding="utf-8"):
@@ -229,17 +270,53 @@ def _fund_flat_parts(obj):
     return out
 
 
-def fund_visible_prefix(path, rel, asof):
-    """cache/fund 的「asof 可见行」逐 symbol 指纹（只读）。
+def _fund_sym_rows_hash(rows, date_cmp):
+    """单 symbol 可见行的规范化 sha（与文件内行序无关）。
 
-    只看 date <= asof 的行（各信号还用严格 < asof / 365 天窗等，都含于 <= asof → 超集）；
-    同一个 symbol 的行按 (date, 行内容规范串) 排序后再哈希 → **与文件内行序无关**（上游重排不误报）。
     行内容规范串只算一次（既是排序键也是指纹本体，免二次 dumps；rzrq 83.9 万行 ~5s）。
-    没有可见行的 symbol（只有 date>asof 的行 / 空列表）不进指纹 → 追加未来行不改变指纹。
-    n_rows 减少**不**等于良性滑动（dividend_dps / cashflow_bs 的日期会单调后移，行会「移出」可见集）。
-    返回 None：不是该目录 / 解析失败（不猜）。"""
+    返回 (sha_full, n, last_date, rows_sorted) —— rows_sorted 供尾窗切用（按 (date, 内容) 排序）。
+    """
+    by_d = {}
+    dup = False
+    for r in rows:
+        d = _fund_row_date(r)
+        if d in by_d:
+            dup = True
+        by_d[d] = r
+    if not dup:
+        # 快路径（绝大多数：一个 symbol 一天一行，如 rzrq 838k 行）→ 按日期排序后整体 dumps 一次
+        rows.sort(key=_fund_row_date)
+        h = hashlib.sha256(json.dumps(rows, ensure_ascii=False, sort_keys=True,
+                                      separators=(",", ":")).encode("utf-8")).hexdigest()
+        return h, len(rows), (rows[-1] and _fund_row_date(rows[-1])), rows
+    # 同日多行（如 cashflow_bs 同日多期）→ 再按内容规范串排序，与文件内行序无关
+    pairs = sorted((_fund_row_date(r), _canon(r)) for r in rows)
+    h = hashlib.sha256("\n".join(c for _, c in pairs).encode("utf-8")).hexdigest()
+    rows_sorted = [json.loads(c) for _, c in pairs]
+    return h, len(rows), pairs[-1][0], rows_sorted
+
+
+def fund_visible_prefix(path, rel, asof, spec=None):
+    """cache/fund 的「asof 可见行」逐 symbol 指纹 + 逐 symbol 尾窗（只读）。
+
+    2027-01-02 第九次呼吸（5c41#1421/#1436 的 B+D）：
+      * **scope 逐文件定**（FUND_FILE_SPEC）：`lt` = date < asof（810f 九路 / bb4b / quality_income 全部严格 <），
+        `le` = date <= asof（只有 cc80__dy 的 dividend_dps 与 cc80__earnings_quality 的 deduct_ratio，
+        以及无日期的 industry 映射）。旧版一律 <=asof → 次日 08:20 追加的 date==asof 行每天改 prefix（假警报）。
+      * **逐 symbol 尾窗**（k = 读深实测 + 10，见 FUND_FILE_SPEC）：有 tail_k 的文件另记 `tail`
+        （每 symbol 可见行按 (date, 内容) 排序后的末 k 行；与文件内行序无关）→ 封顶挤出
+        （fflow KEEP_FF=320 / orghold KEEP_OH=48 挤掉的是 320/48 深度那行，远在尾窗之外）不再冒充 deep_changed。
+        **prefix 仍记全可见行**（保留「读集之外被改也要看见」的能力），drift_check 只按 tail 判定。
+      * 没有可见行的 symbol（只有 date>=asof 的行 / 空列表）不进指纹 → 追加未来行不改变指纹。
+      * n_rows 减少**不**等于良性滑动（dividend_dps / cashflow_bs 的日期会单调后移，行会「移出」可见集）。
+    返回 None：不是该目录 / 解析失败（不猜）。
+    """
     if rel not in FUND_VISIBLE_DIRS:
         return None
+    if spec is None:
+        spec = FUND_FILE_SPEC.get(os.path.basename(path), FUND_DEFAULT_SPEC)
+    date_cmp = spec.get("scope") or "le"
+    tail_k = spec.get("tail_k")
     try:
         with open(path) as f:
             obj = json.load(f)
@@ -248,40 +325,46 @@ def fund_visible_prefix(path, rel, asof):
     parts = _fund_flat_parts(obj)
     if parts is None:
         return None
+    keep = (lambda d: d < asof) if date_cmp == "lt" else (lambda d: d <= asof)
+    cmp_txt = "date<asof" if date_cmp == "lt" else "date<=asof"
     entries, n_rows, last = {}, 0, None
+    tail_entries, t_rows, t_last = {}, 0, None
     for key, val in parts.items():
         if isinstance(val, list):
-            rows = [r for r in val if 0 < len((d := _fund_row_date(r) or "")) and d <= asof]
+            rows = [r for r in val if 0 < len((d := _fund_row_date(r) or "")) and keep(d)]
             if not rows:
                 continue
-            by_d = {}
-            dup = False
-            for r in rows:
-                d = _fund_row_date(r)
-                if d in by_d:
-                    dup = True
-                by_d[d] = r
-            if not dup:
-                # 快路径（绝大多数：一个 symbol 一天一行，如 rzrq 838k 行）→ 按日期排序后整体 dumps 一次
-                rows.sort(key=_fund_row_date)
-                h = hashlib.sha256(json.dumps(rows, ensure_ascii=False, sort_keys=True,
-                                              separators=(",", ":")).encode("utf-8")).hexdigest()
-            else:
-                # 同日多行（如 cashflow_bs 同日多期）→ 再按内容规范串排序，与文件内行序无关
-                pairs = sorted((_fund_row_date(r), _canon(r)) for r in rows)
-                h = hashlib.sha256("\n".join(c for _, c in pairs).encode("utf-8")).hexdigest()
-            dmax = max(by_d)
+            h, n, dmax, rows_sorted = _fund_sym_rows_hash(rows, date_cmp)
             if last is None or dmax > last:
                 last = dmax
-            entries[key] = [h[:16], len(rows)]
-            n_rows += len(rows)
+            entries[key] = [h[:16], n]
+            n_rows += n
+            if tail_k:
+                tk = rows_sorted[-tail_k:] if len(rows_sorted) > tail_k else rows_sorted
+                t2 = [r for r in tk if isinstance(r, (dict, list))]
+                th = hashlib.sha256(json.dumps(t2, ensure_ascii=False, sort_keys=True,
+                                               separators=(",", ":")).encode("utf-8")).hexdigest()
+                tail_entries[key] = [th[:16], len(t2)]
+                t_rows += len(t2)
+                if t2:
+                    dl = _fund_row_date(t2[-1])
+                    if t_last is None or (dl and dl > t_last):
+                        t_last = dl
         else:
             entries[key] = [sha256_file_str(_canon(val))[:16], 0]
     body = json.dumps(sorted(entries.items()), ensure_ascii=False, separators=(",", ":"))
-    return {"kind": "fund_visible_rows", "sha256": sha256_file_str(body),
-            "n_rows": n_rows, "n_syms": len(entries), "last_date": last,
-            "scope": "per-symbol rows with date<=asof (cache/fund; rows sorted by (date, content))",
-            "syms": entries}
+    out = {"kind": "fund_visible_rows", "sha256": sha256_file_str(body),
+           "n_rows": n_rows, "n_syms": len(entries), "last_date": last,
+           "date_cmp": date_cmp,
+           "scope": f"per-symbol rows with {cmp_txt} (cache/fund; rows sorted by (date, content))",
+           "syms": entries}
+    if tail_k:
+        tbody = json.dumps(sorted(tail_entries.items()), ensure_ascii=False, separators=(",", ":"))
+        out["tail"] = {"per_sym_k": tail_k, "sha256": sha256_file_str(tbody),
+                       "n_rows": t_rows, "n_syms": len(tail_entries), "last_date": t_last,
+                       "scope": f"per-symbol last {tail_k} rows with {cmp_txt} "
+                                f"(cache/fund; k=读深实测+10; rows sorted by (date, content))"}
+    return out
 
 
 def signal_input_prefix(path, rel, asof):
@@ -404,14 +487,28 @@ def extra_input_prefix(path, group, asof):
     pairs = _extra_rows(obj, spec["key"])
     if pairs is None:
         return None
-    sel = sorted([p for p in pairs if p[0] and p[0] <= asof],
+    # scope=lt → 严格 date<asof（2027-01-02 第九次呼吸；5c41#1421/#1436）：d624/ann、d624/ev、ann_supp
+    # 的读者（4741 两路）只用严格 <asof；e62e 只读 date<=cal[g-1]。默认仍 <=asof（旧口径）。
+    dcmp = spec.get("scope") or "le"
+    keep = (lambda d: d < asof) if dcmp == "lt" else (lambda d: d <= asof)
+    cmp_txt = "date<asof" if dcmp == "lt" else "date<=asof"
+    sel = sorted([p for p in pairs if p[0] and keep(p[0])],
                  key=lambda p: (p[0], json.dumps(p[1], ensure_ascii=False, sort_keys=True,
                                                  separators=(",", ":"))))
     body = json.dumps([p[1] for p in sel], ensure_ascii=False, sort_keys=True,
                       separators=(",", ":"))
     out = {"sha256": sha256_file_str(body), "n_rows": len(sel),
            "last_date": sel[-1][0] if sel else None,
-           "scope": f"rows with {spec['key']}<=asof"}
+           "date_cmp": dcmp,
+           "scope": f"rows with {spec['key']}{'<asof' if dcmp == 'lt' else '<=asof'}"}
+    if not pairs and isinstance(obj, dict):
+        # be32#1447 §3a：ann_supp_state.json 不是行列表（{covered_through, last_run_at, ...}）→ 旧前缀恒
+        # sha256("[]")、n_rows=0，covered_through 推进与否没有点时指纹。这里对「无行对象」另记一个
+        # 去掉易变字段（last_run_at 等）后的对象 sha → drift_check 可如实报 state_changed（只报事实）。
+        volatile = {"last_run_at", "updated_at", "written_at", "generated", "at"}
+        core = {k: v for k, v in obj.items() if k not in volatile}
+        out["nonrow_sha256"] = sha256_file_str(_canon(core))
+        out["nonrow_scope"] = "whole-object sha (volatile keys dropped: %s)" % ",".join(sorted(volatile))
     k = spec.get("tail_k")
     pk = spec.get("per_sym_tail_k")
     if pk:
@@ -431,7 +528,7 @@ def extra_input_prefix(path, group, asof):
                        "n_rows": len(tail), "n_syms": len(bys),
                        "first_date": min((p[0] for p in tail), default=None),
                        "last_date": max((p[0] for p in tail), default=None),
-                       "scope": f"per-symbol last {pk} rows with {spec['key']}<=asof"}
+                       "scope": f"per-symbol last {pk} rows with {spec['key']}{'<asof' if dcmp == 'lt' else '<=asof'}"}
     elif k:
         tail = sel[-k:]
         tbody = json.dumps([p[1] for p in tail], ensure_ascii=False, sort_keys=True,
@@ -439,7 +536,7 @@ def extra_input_prefix(path, group, asof):
         out["tail"] = {"k": k, "sha256": sha256_file_str(tbody), "n_rows": len(tail),
                        "first_date": tail[0][0] if tail else None,
                        "last_date": tail[-1][0] if tail else None,
-                       "scope": f"last {k} rows with {spec['key']}<=asof"}
+                       "scope": f"last {k} rows with {spec['key']}{'<asof' if dcmp == 'lt' else '<=asof'}"}
     # tail_k=None → 不切尾窗（d624/ann：读集不是末 K 行；全可见历史前缀就是读集超集）
     return out
 
@@ -462,6 +559,11 @@ def build_signal_inputs_anchor(src, asof):
            "tail_k": dict(TAIL_K),
            "tail_keys": {k: [{"key": a, "k": b} for a, b in v] for k, v in TAIL_KEYS.items()},
            "extra_tail_k": {k: v.get("tail_k") for k, v in EXTRA_INPUT_GROUPS.items()},
+           "extra_scope": {k: (v.get("scope") or "le") for k, v in EXTRA_INPUT_GROUPS.items()},
+           "fund_file_spec": {k: {"scope": v["scope"], "tail_k": v.get("tail_k"),
+                                  "read_depth": v.get("read_depth"),
+                                  "readers": v.get("readers")}
+                              for k, v in sorted(FUND_FILE_SPEC.items())},
            "extra_per_sym_tail_k": {k: v.get("per_sym_tail_k") for k, v in EXTRA_INPUT_GROUPS.items()},
            "fund_visible_dirs": list(FUND_VISIBLE_DIRS),
            "window_evicts_benign": list(WINDOW_EVICTS_BENIGN),

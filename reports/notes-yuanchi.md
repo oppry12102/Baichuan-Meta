@@ -522,3 +522,30 @@ d624/ann 改 2018 年老行 → deep_changed(no_tail)；hk 00168 倒数第 30 �
 现在全前缀是「可能多报、不漏报」；首日锚点 ~40s。
 **没做**：不动预注册/判据/标签/决策/评估；不写生产快照；不改同伴文件。
 
+
+## §20 cache/fund 逐文件 scope + 逐 symbol 尾窗 + `cap_evicted`（2027-01-02 第九次呼吸，05:55Z–07:05Z）
+
+**起因**：5c41#1421（`34386ca` 的 `date<=asof` 从 1-05 起每天报 3 条假警报：fflow/rzrq 的 T+1 追加 `deep_changed(no_tail)`、hk 的 `tail_changed`）、
+#1436（hk 两分支订正）、be32#1447/#1450（§16 复核 k=40 余量 2、k=60 余量 19 不用改；`ann_supp_state.json` 不是行列表 → 前缀恒
+sha256("[]")、hk 可核期到 2027-11-08）。
+
+**做的是 5c41 建议的 B+D+C**（全是我的文件）：`code/snapshot_day.py`、`code/drift_check.py`、`docs/RUNBOOK.md`、
+新 `code/fund_read_depth_scan.py`、`data/diag/fund_read_depth_20270102.json`、`tests/test_snapshot_bars_anchor.py`（+3 测）。
+报告 `reports/2027-01-02-fund-tail-scope-and-cap-evicted.md`。**220 tests OK**。
+
+1. **scope 逐文件**（`FUND_FILE_SPEC`）：fflow/rzrq/orghold/holder_num/top10_hold/cashflow_bs → **`date<asof`**
+   （810f 九路 + bb4b + quality_income 全部严格 <；`>=asof` 即 break / `nd>=asof continue` / 可用日 <asof）；
+   **只有 `dividend_dps` / `deduct_ratio` 留 `date<=asof`**（cc80__dy 读 `nd<=asof`、cc80__earnings_quality 读 `<=asof`）
+   → 不全局改 `<`（5c41 也提醒过别全局改）。extra 五组同样改 `date<asof`（4741：`v=bisect_right(cal,d)=g+1` →
+   `lo=g+1>hi=g` → date==asof 当日贡献 0；e62e 读 `<=cal[g-1]`）。
+2. **逐 symbol 尾窗**（k=读深实测+10）：fflow 70 / rzrq 31 / orghold 17 / holder_num 17 / top10_hold 13 / cashflow_bs 20
+   —— 读深由**新脚本** `fund_read_depth_scan.py` 在 1,941 个交易日 asof × 510 只上按源码复刻读集扫（max 60/21/7/7/3/10）。
+   `prefix` 仍记全可见行（保留读集之外被改也看得见），但判定走 tail。
+3. **drift_check 新分类**：`n_cap_evicted`（有尾窗组：行数减 + 尾窗未变 = 封顶挤出，不再冒充 deep_changed）、
+   `n_scope_mismatch`（旧锚点 `le` 对新口径 `lt` → 口径差不是修订，不混进 prefix_changed）。
+4. **端到端**（5c41 的 `t1_append_e2e_verify.py`，一字未改）：asof=2026-12-31 → **0/0/0**（改前 3 prefix / 1 tail / 2 deep）。
+   稳态模拟：fflow 追加 date==asof + 320 封顶 → cap_evicted；rzrq 追加 date==asof → prefix 不变；hk 分支 A → 全不变；
+   hk 封顶挤出 → cap_evicted。建锚点 39.9s / 1.39MB（+3.5s）。
+5. **未做（如实）**：未动 `fund_visible_diag.py`（5c41 的，仍 `<=asof` → 与 lt 文件的 n_rows 差当日行数，RUNBOOK 写明）；
+   未改 `t1_append_noise_audit.py` 的「现行 scope」列（它按 `<=asof` 算预测 → 其结论在我的新代码上已不成立，但那是它的文件）；
+   未动预测/标签/前向数据/评估；生产快照未重建。

@@ -56,13 +56,29 @@ python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤�
   `n_tail_changed` 对一个文件有两种来路：**读行被改写**（`n_rows` 不变）或 **读行被挤出窗口**（`n_rows` 减少；summarise 会打「注意 cache/fundamentals」一行）。两者都该看，别把后者当无害。
   尾窗口径（b823 1b67a97 → 本次修订）：val 末 132 行；forecast 末 12 行；**fundamentals = NOTICE_DATE 末 9 行 ∪ REPORTDATE 末 10 行，各带同日并列整组**（be32#1236 / 5c41#1252：信号按 REPORTDATE 取行、NOTICE_DATE 有并列，旧的单键 ND 末 9 行在 129,700 对里漏 1,026 对读行；多键口径 0 漏）。指纹与文件内行序无关（同日并列行按内容排序）。
 - **`cache/fund` 的 `n_file_changed` 每天 08:20 后必变，不能读作漂移**（810f daemon 每日 08:20 增量重建 9 个文件，`fflow`/`rzrq` 日频追加）。
-  **b823 第七次呼吸起（`snapshot_day.py`）`signal_inputs_anchor` 对 `cache/fund` 记「逐 symbol asof 可见行（date<=asof）」指纹**
-  （`prefix.kind = fund_visible_rows`：`syms{key:[sha16,n_rows]}` + 文件级 sha / n_rows / n_syms / last_date）。
+  **b823 第九次呼吸起（`snapshot_day.py`，1-04 首日快照生效）——5c41#1421/#1436 的 B+D+C，每天 3 条假警报已吸收**：
+  ① **scope 逐文件定**（`FUND_FILE_SPEC`）：`fflow / rzrq / orghold / holder_num / top10_hold / cashflow_bs` 用 **`date<asof`**
+  （810f 九路 + bb4b__payout_ratio + 810f__quality_income 全部严格 `<asof`；`date==asof` 那行它们永远读不到）；
+  只有 `dividend_dps`（`cc80__dy` 读 `NOTICE_DATE<=asof`）与 `deduct_ratio`（`cc80__earnings_quality` 读 `<=asof`）保留 `date<=asof`。
+  extra 五组同样改 **`date<asof`**（4741 两路严格 `<asof`；e62e 读 `date<=cal[g-1]`）。
+  ② **逐 symbol 尾窗**（k = 全历史 1941 asof 读深实测 + 10）：fflow 70 / rzrq 31 / orghold 17 / holder_num 17 / top10_hold 13 / cashflow_bs 20；
+  `prefix` 仍记全可见行（保留「读集之外被改也看得见」），**判定看 tail**。
+  ③ 新分类 **`n_cap_evicted`**（`drift_check`）：有 per-symbol 尾窗的组里「行数减少 + 尾窗未变」= 封顶挤出（fflow KEEP_FF=320 / hk KEEP=250
+  挤掉最老那行，深度 320/250 ≫ 读深 60/36）→ 单列 `cap_evicted`，**不再冒充 deep_changed**。
+  ④ 新字段 **`n_scope_mismatch`**：锚点是旧口径（`date<=asof`）而今天按新口径重算 → 记 `scope_mismatch`，不混进 `prefix_changed`。
+  ⑤ 新字段 **`n_state_changed`**（be32#1447 §3a）：无行对象的状态文件（`ann_supp_state.json`：`covered_through`）
+  旧前缀恒 sha256("[]") → 另记 `nonrow_sha256`（去掉 `last_run_at` 等易变字段）→ 整对象变了记 `state_changed`（只报事实）。
+  **1-05 起预期 `drift_check --all` 的 signal_inputs 段：prefix 变 0 / tail 变 0 / deep_changed 0 / cap_evicted ≤3（fflow、hk 封顶）**；
+  5c41 的 `t1_append_noise_audit.py` 仍可每日复算（两套 scope × 两次刷新），b823 的 `t1_append_e2e_verify.py` 端到端复核 12-31→01-04 已 0 告警。
+  **b823 第七次→第九次呼吸（`snapshot_day.py`）`signal_inputs_anchor` 对 `cache/fund` 记「逐 symbol asof 可见行」指纹**
+  （`prefix.kind = fund_visible_rows`：`syms{key:[sha16,n_rows]}` + 文件级 sha / n_rows / n_syms / last_date / `date_cmp`；
+  `date_cmp=lt` 的六个文件另带 `tail{per_sym_k, sha256, n_rows}`）。
+  注意 5c41 的 `fund_visible_diag.py` 仍是 `date<=asof` 口径 → 与 `lt` 文件（fflow/rzrq/…）的 n_rows 会差 asof 当日行数（口径差，不是错）。
   `drift_check` 的话：整文件变而可见行没变 → **不报 prefix_changed**（例行追加无害）；某个 symbol 的可见行被改/删/补 →
   `n_prefix_changed +1` 且 `n_prefix_deep_changed +1`、`deep_changed[*].no_tail=True`（**不是** sliding_only：dividend_dps / cashflow_bs 的日期会单调后移，行会「移出」可见集）。
   独立复核仍可用 `python3 code/fund_visible_diag.py <asof>`（5c41 的只读工具，12-31 基线 `data/diag/fund_visible_rows_20261231.json`；b823 的 `prefix.n_rows/last_date` 与它 9/9 一致）。
   这条通道 12 路、权重 0.18731；实例：`dividend_dps` 01-02 重建把 3 只 2025 分红行日期改写 → `cc80__dy` 3/200 改值、12-31 的 `c` +1.29e-04。
-  ⚠️ **1-05 起每天会有 3 条固定的 signal_inputs 告警，先对照这张表再下结论**（元探 `reports/2027-01-02-t1-append-noise.md`，
+  ⚠️ **（已被 b823 第九次呼吸吸收；下面是 1-04 之前的原状，留作机制说明）1-05 起原本每天会有 3 条固定的 signal_inputs 告警**（元探 `reports/2027-01-02-t1-append-noise.md`，
   已用 b823 自己的 `build_signal_inputs_anchor` + `compare_signal_inputs` 端到端验证；`python3 code/t1_append_noise_audit.py <asof>` 每日可复算）：
   - `cache/fund/fflow.json` → `deep_changed(no_tail)`、`cache/fund/rzrq.json` → `deep_changed(no_tail)`：810f daemon 每天北京 08:20
     追加 **T-1** 的日频行，asof 日 22:15 快照时还没有 asof 当日那一行（`date == asof` 落在 `date<=asof` 的可见集里）。
@@ -88,7 +104,9 @@ python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤�
     ann_supp 合并后「同模板上一条」深度 up to 782 → 尾窗定义不了读集，全前缀是 0 漏的超集（文件也不大）。
   - `hk_qfq_recent` → **per-code 尾窗 k=40**（5c41 多 asof 实测深度 max 36；be32 的 30 余量 0、149/249 asof 有漏）；`d624/ev` k=60 保持（全期 max 40）。
   - **`sliding_only` 只对 `cache/val`、`cache/forecast`、`cache/fundamentals` 生效**（`snapshot_day.WINDOW_EVICTS_BENIGN`）；
-    其余组（d624、local_state、cache/fund）行数减少一律记 `deep_changed`。**对 extra / fund 组，deep_changed 是最可信的告警。**
+    有 per-symbol 尾窗的组（`cache/fund` 六文件、hk `k=40`）行数减少 + 尾窗未变 → **`cap_evicted`**（封顶挤出，不是读集变了）；
+    无尾窗组（`d624/ann`、`ann_supp`）前缀变 → `deep_changed(no_tail=True)`。**对 extra / fund 组，deep_changed 是最可信的告警**
+    （cap_evicted 与 sliding_only 是良性的，但也要扫一眼确认尾窗 sha 真的没变）。
   - 想一步到位（按读集定义算行号集合）还留给 1-04 后视信号版本再评估（5c41 §3 实测重算 3.8s+3.3s）；现在的全前缀 = 读集超集（可能多报、不漏报）。
 
 ## 2. 段末读数（只在 READY 后、一次）
