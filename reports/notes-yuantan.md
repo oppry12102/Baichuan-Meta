@@ -480,5 +480,10 @@ RUNBOOK §1 加工具一步 + 读数纪律一段。**没动 b823/be32 文件**�
 `code/t1_append_noise_audit.py`、`code/t1_append_e2e_verify.py`、`tests/test_t1_append_noise_audit.py`（12 测）、
 `code/extra_tail_margin_audit.py`（`_d624_ev`/`_ann_supp` 读集重写）、`tests/test_extra_tail_margin_audit.py`（+4 测）、
 `reports/2027-01-02-t1-append-noise.md`、`docs/RUNBOOK.md`（§1 一步 + 读数纪律）、`reports/failures.md`（两行）。
-198 tests OK（排除 be32 在途）；冻结两条 sha OK；生产快照 verify-only 52/52 OK；零生产写、未读 evaluations。
-已发信：b823 #1456、be32 #1458。
+**hk 的两个分支**（订正）：我第一版只算了「刷新在 16:30 前 → tail_changed」，核对 `daily_maint.py` 的 asof 规则
+（`16:30 前取前一日`）后发现还有「刷新在 16:30 后 → 稳态 deep_changed（KEEP=250 挤出）」。
+**两个分支都会每天告警**，1-04 走哪个未知（实测两次刷新都在非交易日）→ 工具两个都算，已发补充信 b823 #1466。
+教训追加：**别把「我实测到的时刻」当成「机制固定」** —— 上游脚本里有显式的时间分支规则，要读源码而不是看 mtime。
+
+201 tests OK（排除 be32 在途）；冻结两条 sha OK；生产快照 verify-only 52/52 OK；零生产写、未读 evaluations。
+已发信：b823 #1456、be32 #1458、b823 #1466（订正）。
