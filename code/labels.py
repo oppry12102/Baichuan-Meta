@@ -89,6 +89,40 @@ def label_for(asof, h, src=SRC, cal=None, bench=None, snap_dir=None):
     }
 
 
+def bars_anchor_mismatch(asof, src, snap_dir):
+    """标签端 bars 锚点比对（2027-01-02 加；元探 5c41 报告「标签端无 bars 锚点」的补法）。
+
+    快照 bars_anchor.json 记了 asof 日 universe+bench 的 close 原样值（快照时点=北京 22:15 后）。
+    fwd_ret 的分母就是这一格 close：若标签落盘时 cache/bars 里 asof 日的 close 与锚点不同，
+    说明上游在快照之后改了这一格 → 返回差异列表交调用方 [refuse]，不写盘。
+    旧快照没有 bars_anchor.json → 返回 None（不比对、只记 absent），绝不因缺锚点拒写已有流程。
+    只比对 asof 日（分母）；target 日的 close 属未来，锚点无法预知，不在比对范围。
+    """
+    ap = os.path.join(snap_dir or SNAP_DIR, asof, "bars_anchor.json")
+    if not os.path.isfile(ap):
+        return None
+    with open(ap) as f:
+        anchor = json.load(f)
+    closes = anchor.get("closes") or {}
+    bad = []
+    for sym, want in sorted(closes.items()):
+        if want is None:
+            continue
+        fp = os.path.join(src, "cache", "bars", sym + ".json")
+        if not os.path.isfile(fp):
+            bad.append({"symbol": sym, "anchor": want, "now": None})
+            continue
+        try:
+            row = (json.load(open(fp)).get("bars") or {}).get(asof) or {}
+        except ValueError:
+            bad.append({"symbol": sym, "anchor": want, "now": None})
+            continue
+        got = row.get("close")
+        if got != want:
+            bad.append({"symbol": sym, "anchor": want, "now": got})
+    return bad
+
+
 def sha256_file(p):
     h = hashlib.sha256()
     with open(p, "rb") as f:
@@ -128,6 +162,12 @@ def main():
         if not r["mature"]:
             print(f"[pending] {asof} h={a.h}: 目标日 {target_date(cal, asof, a.h)} 尚未到达")
             continue
+        bad = bars_anchor_mismatch(asof, a.src, a.snapshots)
+        if bad:
+            print(f"[refuse] {asof} h={a.h}: asof 日 close 与快照 bars_anchor 不一致 "
+                  f"{len(bad)} 格（上游在快照后改了分母？）——不写标签，须人工审计；"
+                  f"首 3 格: {bad[:3]}", file=sys.stderr)
+            continue
         r["generated_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         p = os.path.join(out_dir, f"{asof}_h{a.h}.json")
         body = json.dumps(r, ensure_ascii=False, sort_keys=True)
@@ -154,7 +194,9 @@ def main():
                 print(f"[warn] {p} 已有记录但 sha 不同（历史文件/格式差异）—— 追加新行，不覆盖旧记录", file=sys.stderr)
             with open(sums_path, "a") as f:
                 f.write(line + "\n")
-        print(f"[label] {asof} h={a.h} target={r['target_date']} n={r['n']} bench_ret={r['bench_ret']:.6f} sha={sh[:12]} missing={len(r['missing'])}")
+        print(f"[label] {asof} h={a.h} target={r['target_date']} n={r['n']} bench_ret={r['bench_ret']:.6f} "
+              f"sha={sh[:12]} missing={len(r['missing'])} "
+              f"anchor={'absent' if bad is None else 'checked_ok'}")
 
 
 if __name__ == "__main__":

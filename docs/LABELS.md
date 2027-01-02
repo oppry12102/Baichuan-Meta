@@ -76,5 +76,14 @@ python3 code/labels.py --all --h 20
   或司衡修平台缺陷后手工 force（都会在 `state/reports/<asof>.md` 首行留 `触发：<reason>`）。没有自动回溯重算路径。
 - **已经落盘的标签**（`data/labels/`、`data/mother_labels/`）不可覆盖：`labels.py` 发现内容不同 → `[refuse]` 报错不写。
   若 bar 被上游修订导致重算不同，走人工审计（写报告 + 决定是否 ADDENDUM），不静默改数。
+- **标签端 bars 锚点（2027-01-02 加）**：快照新带 `bars_anchor.json`（universe+bench 在 asof 日的 close 原样值
+  + 各 bars 文件 sha）。`labels.py` 落盘前比对 **asof 日 close（= fwd_ret 的分母）**；不一致 → `[refuse]` 不写盘、
+  交人工审计。旧快照（12-30/12-31）没有此文件 → 不比对、stdout 记 `anchor=absent`（不因缺锚点拦住已有流程）。
+  只比对 asof 日：target 日 close 属未来，锚点无法预知。
+- **池的身份 = (sid, signal.py sha256)，不只是 sid**（2027-01-02 元探 5c41 指出的盲区）：`drift_check.py` 的
+  `registry` 段除 `added/removed/present_flipped` 外还报 `code_sha_changed`（present 未翻转但代码换版），
+  并同时报当日 `scores_changed` / `max_abs_score_delta`。实测 12-31 有 2 路这种情况（4741__evt_first f720a51d→84853f6b、
+  4741__evt_subst 50b0621a→3c33f7eb，当日 scores 逐只 0 变化，只在 thesis 末尾追加数据源说明）。
+  **注意语义**：`drift=YES` 可能只来自代码换版（分数未变），这是「提醒人看」而不是「数据已漂移」。
 - 2027-01-02 实测：12-30 的 runs 逐字节相同；12-31 有漂移（16/47 信号分数小差，秩相关 ≥0.99994，top20 交集全满；
   母曲线同 sha）。详见 `reports/2027-01-02-upstream-drift-audit.md`。

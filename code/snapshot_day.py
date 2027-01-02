@@ -19,6 +19,8 @@
   registry.json          state/registry.json 当天版本
   mother_curve.json      state/mother_curve.json 当天版本
   meta.json              源路径/mtime/sha、asof、信号清单、universe、ctx 摘要（sha256，不拷 14MB 本体）
+  bars_anchor.json       universe+bench 在 asof 日的 close 原样值 + 各 bars 文件 sha256（标签端锚点，
+                         2027-01-02 加：labels.py 落盘前比对；旧快照无此文件时 labels.py 不比对、只记 absent）
   manifest.sha256        sha256sum 格式清单（覆盖上面全部文件，除 manifest 自身）
 """
 import argparse, hashlib, json, os, shutil, sys, time
@@ -28,6 +30,7 @@ DEFAULT_SRC = "/data/share/stock-live"
 DEFAULT_OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "snapshots")
 
 SINGLE_FILES = ["weights.json", "perf.json", "registry.json", "mother_curve.json"]
+BENCH = "sh000300"
 
 
 def sha256_file(p, buf=1 << 20):
@@ -43,6 +46,51 @@ def sha256_file(p, buf=1 << 20):
 
 def utcnow():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+BARS_ANCHOR_SYMBOLS_MAX = 300  # universe ~200 + bench；防止误把全市场 500+ 写进快照
+
+
+def build_bars_anchor(src, asof, universe):
+    """记录 asof 日 universe+bench 的 close 原样值 + 各 bars 文件 sha256（只读）。
+
+    * 缺 bar / 缺日 → 该 symbol 记 None，不猜、不补；
+    * universe 为空（旧 ctx 缺 universe）→ 仍记 bench 与文件 sha，并标 universe_n=0；
+    * 只读 src/cache/bars，绝不写 stock-live。
+    """
+    bars_dir = os.path.join(src, "cache", "bars")
+    syms = []
+    for s in list(universe) + [BENCH]:
+        if s not in syms:
+            syms.append(s)
+    syms = syms[:BARS_ANCHOR_SYMBOLS_MAX]
+    closes = {}
+    files = {}
+    missing_day = []
+    missing_file = []
+    for s in syms:
+        fp = os.path.join(bars_dir, s + ".json")
+        if not os.path.isfile(fp):
+            missing_file.append(s)
+            continue
+        try:
+            files[s] = {"sha256": sha256_file(fp), "size": os.path.getsize(fp)}
+            with open(fp) as f:
+                bars = json.load(f).get("bars") or {}
+        except (OSError, ValueError) as e:
+            missing_file.append(s)
+            files[s] = {"error": repr(e)}
+            continue
+        row = bars.get(asof)
+        if not row or row.get("close") is None:
+            missing_day.append(s)
+            closes[s] = None
+        else:
+            closes[s] = row.get("close")
+    return {"asof": asof, "created_at_utc": utcnow(), "source": "cache/bars (read-only)",
+            "bench": BENCH, "n_symbols": len(syms), "universe_n": len(universe),
+            "closes": closes, "files": files,
+            "missing_day": missing_day, "missing_file": missing_file}
 
 
 def build(asof, src, out_root):
@@ -141,6 +189,13 @@ def build(asof, src, out_root):
         meta["weights_history_dates"] = [h.get("date") for h in (w.get("history") or [])]
         meta["weights_sum"] = round(sum((w.get("weights") or {}).values()), 8)
     meta["src_files"] = src_meta["files"]
+
+    # 3b) bars_anchor：标签端锚点。cache/bars 是活的（源升级/补取会改历史行），而 labels.py
+    # 的 fwd_ret 只读 cache/bars close；快照若不含 asof 日 close，标签首次落盘前就无物可核。
+    # 这里只原样记录 universe+bench 在 asof 日的 close 与各 bars 文件 sha，不改任何源。
+    anchor = build_bars_anchor(src, asof, meta.get("universe") or [])
+    with open(os.path.join(tmp, "bars_anchor.json"), "w") as f:
+        json.dump(anchor, f, ensure_ascii=False, sort_keys=True, indent=1)
 
     with open(os.path.join(tmp, "meta.json"), "w") as f:
         json.dump(meta, f, ensure_ascii=False, indent=1, sort_keys=True)

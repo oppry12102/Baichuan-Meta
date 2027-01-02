@@ -87,6 +87,37 @@ class DriftCheckTests(unittest.TestCase):
         self.assertTrue(res["drift"])
         self.assertEqual(res["registry"]["present_flipped"][0]["present"], [True, False])
 
+    def test_code_sha_change_without_present_flip_is_drift(self):
+        """5c41 指出的盲区：present 未翻转、signal.py sha 变了 → 旧版完全漏检。"""
+        _w(self.live / "registry.json", {"aa__x": {"present": True, "sha256": "y"}})
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertTrue(res["drift"])
+        g = res["registry"]
+        self.assertEqual(g["present_flipped"], [])
+        self.assertEqual(g["n_code_sha_changed"], 1)
+        self.assertEqual(g["code_sha_changed"][0]["sid"], "aa__x")
+        # 当日 runs 分数逐只相同 → 报「代码换了但分数没变」
+        self.assertEqual(g["code_sha_changed"][0]["scores_changed"], 0)
+        self.assertEqual(g["n_code_sha_changed_scores_moved"], 0)
+
+    def test_code_sha_change_with_moved_scores_is_flagged(self):
+        _w(self.live / "registry.json", {"aa__x": {"present": True, "sha256": "y"}})
+        _w(self.live / "runs" / self.asof / "aa__x.json",
+           {"sid": "aa__x", "ok": True, "scores": {"s1": 1.5, "s2": 2.0, "s3": 3.0}})
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        g = res["registry"]
+        self.assertEqual(g["n_code_sha_changed"], 1)
+        self.assertEqual(g["code_sha_changed"][0]["scores_changed"], 1)
+        self.assertEqual(g["n_code_sha_changed_scores_moved"], 1)
+
+    def test_summarise_prints_code_sha_section(self):
+        from code.drift_check import summarise
+        _w(self.live / "registry.json", {"aa__x": {"present": True, "sha256": "y"}})
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        txt = summarise(res)
+        self.assertIn("code_sha_changed", txt)
+        self.assertIn("aa__x", txt)
+
     def test_ctx_sha_change_is_drift(self):
         _w(self.live / "ctx" / f"ctx_{self.asof}.json", {"asof": self.asof, "universe": ["x"]})
         res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))

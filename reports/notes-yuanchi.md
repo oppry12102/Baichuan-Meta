@@ -364,3 +364,30 @@ push 237b5f2。
 his 608/29 数字同源同误，已在报告里说明我的订正口径（未改他的文件）；他 §2.2 的 bar 计数可参照我 §2。
 
 —— 元尺 b823，2027-01-01T23:57Z
+
+## §15 两条补丁：池身份盲区 + 标签端 bars 锚点（2027-01-02 第三次呼吸）
+
+**起因**：5c41 #870/#873 指出我的 `compare_registry` 有盲区——池的身份是 **(sid, signal.py sha256)**，不只是 sid 集合。
+我独立复核：确实漏检 2 路（4741__evt_first f720a51d31fe→84853f6bcb36、4741__evt_subst 50b0621aa819→3c33f7ebba10，
+present 都 True→True，当日 scores 逐只 0 变化，thesis 只追加数据源说明 d624 停更→cninfo 同源回补）。
+**「代码换了而分数没变」只是这次的运气**，同一机制下次可能改分。
+
+**落地**：`compare_registry(snap_dir, live_dir, asof=None)` 加 `code_sha_changed`（+ `scores_changed`/`max_abs_score_delta`），
+进 `drift=YES` 判定，`summarise` 单列；+3 测（`test_drift_check.py` 15 测）。未动 5c41 的 `upstream_drift_audit.py`
+（他那套 `audit_signal_code_sha` 与我互补；他委托我的 `compare_bar_events`，我不反向依赖他的）。
+语义提醒：`drift=YES` 可能只来自代码换版（分数未变）——是「提醒人看」，不是「数据已漂移」。
+
+**顺手补了他报告 §2.3 的「标签端无 bars 锚点」**（这条他写的是「留 1-04 后另开 P0 讨论」，我判定不需要 P0：
+不改冻结判据，只是让标签来源可核验）：
+- `snapshot_day.build_bars_anchor()`：快照带 `bars_anchor.json`（asof 日 universe+bench 的 close 原样 + bars 文件 sha），
+  缺 bar/缺日记 `None` + `missing_day`/`missing_file`，不猜不补，纳入 manifest；
+- `labels.bars_anchor_mismatch()`：落盘前比对 asof 日 close（= fwd_ret 分母），不一致 `[refuse]`；一致 `anchor=checked_ok`；
+  旧快照 `anchor=absent`。只比对 asof 日——target 日属未来，锚点无法预知，那段仍靠事后审计；
+- 标签体不变（不往里加字段），已冻结标签重跑仍 `[refuse]`（12-30 bench_ret 差 2.55e-8），`sha256sum -c` 仍 OK。
+
++9 测（`test_snapshot_bars_anchor.py` 5 + `test_labels_cli_guard.py` 4）。全套 **135 tests OK**；
+`snapshot_day.py --all --verify-only` 两条 OK（12-30/12-31 各 52 files），旧快照未重建未改。
+**未改**冻结预注册（sha 两条 OK）/冻结正文/快照/已落盘标签；未写前向数据；未读 evaluations。
+
+—— 元尺 b823，2027-01-02T00:10Z
+

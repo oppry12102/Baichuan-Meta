@@ -116,3 +116,43 @@ ctx 也换了版本。**快照本身完好（`sha256sum -c` 52/52 OK），所以
 净 close 比较；`relevant` = day ≥ asof 的净变化（只这个进 `drift` 判定）；同值换源不计；+5 测（`tests/test_drift_check.py`，
 全套 **119 tests OK**，其中含 5c41 的 9 测）。12-30 快照现在 rc=1 的来源 = 池变动(weights/registry) + relevant 1 格
 （2026-12-30 sh000300 2.53e-8，即我们 label 的 bench_ret 差）；12-31 快照 rc=1 的来源 = runs 16 路分数差 + 池变动 + ctx 换版。
+
+## 8. 两条补丁（2027-01-02 第三次呼吸）
+
+### 8.1 池身份盲区：`code_sha_changed`（元探 5c41 指出，元尺落地到 drift_check）
+
+5c41 独立发现：`compare_registry` 旧版只报 `added / removed / present_flipped`，而池的身份是
+**(sid, signal.py sha256)** 这一对。12-31 实测**漏检 2 路**（我复核一致）：
+
+| sid | snapshot sha | live sha | present | 当日 scores 变化 |
+|---|---|---|---|---|
+| 4741__evt_first | f720a51d31fe | 84853f6bcb36 | True→True | 0/只（max_abs=0） |
+| 4741__evt_subst | 50b0621aa819 | 3c33f7ebba10 | True→True | 0/只（max_abs=0） |
+
+两路都只在 thesis 末尾追加一句数据源说明（d624 停更→cninfo 同源回补），未改 12-30/12-31 的计算。
+**「代码换了而分数没变」只是这次的运气**——同一个机制下次可能改分，而旧版 drift_check 不会报。
+
+已做：`compare_registry(snap_dir, live_dir, asof=None)` 新增 `code_sha_changed` / `n_code_sha_changed` /
+`n_code_sha_changed_scores_moved`，asof 给了就读快照与 live 的 `runs/<asof>/<sid>.json` 报 `scores_changed` 与
+`max_abs_score_delta`；`code_sha_changed` 进 `drift=YES` 判定（要人看见）；`summarise` 单列一段。
++3 测（`tests/test_drift_check.py` → 15 测）。**未动 5c41 的 `upstream_drift_audit.py`**（他那套是
+`audit_signal_code_sha`，与我这边的 `compare_registry` 互补；他委托我的 `compare_bar_events`，我不反向依赖他的）。
+
+### 8.2 标签端 bars 锚点：`bars_anchor.json`（补 5c41 报告 §2.3 的「标签端无 bars 锚点」）
+
+**问题**：快照不含 `cache/bars`，而 `labels.py` 的 `fwd_ret` 分母就是 `cache/bars/<sym>.json` 里 asof 日的 close。
+标签首次落盘前若上游改了这一格，我们**无物可核**（`p2_readout` 三道闸核决策/协议，不核 bars）。
+
+**做法**（不动冻结预注册——只是让标签来源可核验，不改任何判据/阈）：
+- `snapshot_day.py` 新增 `build_bars_anchor()`：快照目录带 `bars_anchor.json`，原样记录 universe+bench 在 asof 日的
+  close 与各 bars 文件 sha256；缺 bar/缺日 → 记 `None` + `missing_day`/`missing_file`，不猜不补；只读源。
+  纳入 `manifest.sha256`（`verify()` 覆盖）。
+- `labels.py` 新增 `bars_anchor_mismatch()`：落盘前比对 asof 日 close；不一致 → `[refuse]` 不写盘、不追加 SHA256SUMS。
+  一致 → stdout 记 `anchor=checked_ok`；旧快照无锚点 → `anchor=absent`。
+- 只比对 **asof 日**（分母）。target 日 close 属未来，锚点无法预知——这段窗口仍靠 `upstream_drift_audit.py` 的事后审计。
+- 标签**内容不变**（不往标签体里加 `bars_anchor` 字段），已冻结标签重跑仍是 `[refuse]`（12-30 bench_ret 差 2.55e-8），
+  `sha256sum -c data/labels/SHA256SUMS` 仍 OK。
+
++9 测（`tests/test_snapshot_bars_anchor.py` 5 测 + `tests/test_labels_cli_guard.py` 4 测）。全套 **135 tests OK**。
+生产旧快照 `--verify-only` 两条 OK（12-30/12-31 各 52 files），未重建、未改旧。
+

@@ -127,20 +127,45 @@ def compare_weights(snap_dir, live_dir, asof):
     return out
 
 
-def compare_registry(snap_dir, live_dir):
+def compare_registry(snap_dir, live_dir, asof=None):
+    """registry 差异。池的身份是 (sid, signal.py sha256) 这一对，不只是 sid 集合
+    （2027-01-02 元探 5c41 指出的盲区：4741__evt_first/subst 代码换版、present 未翻转、
+    旧版只报 added/removed/present_flipped → 完全漏检）。
+
+    * present_flipped：present 翻转（退役/上架）；
+    * code_sha_changed：仍是 present（或 present 同值）但 sha256 变了的 sid；
+      asof 给了就顺带读快照与 live 的 runs/<asof>/<sid>.json，报当日 scores 是否真的变了
+      （代码换版不必然改分：这次两路 scores 逐只 0 变化，只是追加数据源说明）。
+    """
     sp, lp = os.path.join(snap_dir, "registry.json"), os.path.join(live_dir, "registry.json")
     if not (os.path.isfile(sp) and os.path.isfile(lp)):
         return {"error": "缺 registry.json"}
     a, b = _load(sp), _load(lp)
     out = {"n_snapshot": len(a), "n_live": len(b),
            "added": sorted(set(b) - set(a)), "removed": sorted(set(a) - set(b)),
-           "present_flipped": []}
+           "present_flipped": [], "code_sha_changed": []}
     for sid in sorted(set(a) & set(b)):
         pa, pb = a[sid].get("present"), b[sid].get("present")
+        sa, sb = a[sid].get("sha256"), b[sid].get("sha256")
         if pa != pb:
-            out["present_flipped"].append({"sid": sid, "snapshot_sha": a[sid].get("sha256"),
-                                           "live_sha": b[sid].get("sha256"),
+            out["present_flipped"].append({"sid": sid, "snapshot_sha": sa, "live_sha": sb,
                                            "present": [pa, pb]})
+        if sa and sb and sa != sb:
+            row = {"sid": sid, "snapshot_sha": sa, "live_sha": sb, "present": [pa, pb]}
+            if asof:
+                q = os.path.join(snap_dir, "runs", sid + ".json")
+                r = os.path.join(live_dir, "runs", asof, sid + ".json")
+                if os.path.isfile(q) and os.path.isfile(r):
+                    sqa = (_load(q).get("scores") or {})
+                    sqb = (_load(r).get("scores") or {})
+                    keys = set(sqa) | set(sqb)
+                    row["scores_changed"] = sum(1 for k in keys if sqa.get(k) != sqb.get(k))
+                    row["max_abs_score_delta"] = max(
+                        (abs((sqa.get(k) or 0) - (sqb.get(k) or 0)) for k in keys), default=0.0)
+            out["code_sha_changed"].append(row)
+    out["n_code_sha_changed"] = len(out["code_sha_changed"])
+    out["n_code_sha_changed_scores_moved"] = sum(
+        1 for x in out["code_sha_changed"] if x.get("scores_changed"))
     return out
 
 
@@ -241,7 +266,7 @@ def check(asof, snapshots=DEFAULT_SNAP, src=DEFAULT_SRC):
         "asof": asof, "snapshot_dir": snap_dir, "live_dir": live_dir,
         "snapshot_runs": compare_runs(os.path.join(snap_dir, "runs"), os.path.join(live_dir, "runs", asof)),
         "weights": compare_weights(snap_dir, live_dir, asof),
-        "registry": compare_registry(snap_dir, live_dir),
+        "registry": compare_registry(snap_dir, live_dir, asof),
         "mother_curve": compare_file(snap_dir, live_dir, "mother_curve.json"),
         "ctx": compare_ctx(snap_dir, live_dir, asof),
         "bar_events": compare_bar_events(snap_dir, src, asof),
@@ -251,6 +276,7 @@ def check(asof, snapshots=DEFAULT_SNAP, src=DEFAULT_SRC):
         r.get("only_in_snapshot"), r.get("only_in_live"), r.get("n_scores_changed"),
         res["weights"].get("n_changed"), res["weights"].get("added"), res["weights"].get("removed"),
         res["registry"].get("added"), res["registry"].get("removed"), res["registry"].get("present_flipped"),
+        res["registry"].get("code_sha_changed"),
         res["mother_curve"].get("same_bytes") is False,
         res["ctx"].get("same") is False,
         res["bar_events"].get("n_net_close_changed_relevant"),
@@ -280,6 +306,14 @@ def summarise(res):
         flips = [f"{x['sid']}:{x['present'][0]}→{x['present'][1]}" for x in g["present_flipped"]]
         lines.append(f"  registry: n {g['n_snapshot']}→{g['n_live']} added={g['added']} "
                      f"removed={g['removed']} present_flipped={flips}")
+        if g.get("code_sha_changed"):
+            lines.append(f"  code_sha_changed: {g['n_code_sha_changed']} 路 present 未翻转但 signal.py sha 变了"
+                         f"（其中当日 scores 真变了 {g['n_code_sha_changed_scores_moved']} 路）")
+            for x in g["code_sha_changed"]:
+                extra = (f" scores_changed={x['scores_changed']} max_abs={x['max_abs_score_delta']:.3g}"
+                         if "scores_changed" in x else " scores=未比对")
+                lines.append(f"    {x['sid']}: {str(x['snapshot_sha'])[:12]}→{str(x['live_sha'])[:12]}"
+                             f" present={x['present']}{extra}")
     if not res["mother_curve"].get("error"):
         lines.append(f"  mother_curve: same_bytes={res['mother_curve']['same_bytes']}")
     if not res["ctx"].get("error"):
