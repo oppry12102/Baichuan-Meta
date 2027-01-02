@@ -66,11 +66,19 @@ def audit_snapshot_integrity(asof: str) -> dict:
     ok, msg = verify(str(snap))
     meta = _load(snap / "meta.json")
     has_bars = (snap / "bars").is_dir()
+    # 2027-01-02 起快照带 bars_anchor.json（元尺按「标签端无 bars 锚点」实现）：
+    # 语义从「快照不含 bars → 无锚」更新为两条并存——原始 bars 仍不拷（体积/时效），
+    # 但 asof 日 close 原样值 + bars 文件 sha 已可作为标签端锚点。
+    anchor_p = snap / "bars_anchor.json"
+    anchor = _load(anchor_p) if anchor_p.is_file() else {}
     return {"asof": asof, "snapshot": str(snap), "present": True,
             "self_verify_ok": ok, "self_verify_msg": msg,
             "snapshot_created_at_utc": meta.get("created_at_utc"),
-            # 关键事实：快照不含 bars，故标签端没有不可变锚点（见 reports/ 的口径说明）。
-            "snapshot_contains_bars": has_bars}
+            "snapshot_contains_bars": has_bars,
+            "snapshot_has_bars_anchor": anchor_p.is_file(),
+            "bars_anchor_n_symbols": anchor.get("n_symbols") if isinstance(anchor, dict) else None,
+            "bars_anchor_missing_day": len(anchor.get("missing_day") or []) if isinstance(anchor, dict) else None,
+            "bars_anchor_missing_file": len(anchor.get("missing_file") or []) if isinstance(anchor, dict) else None}
 
 
 def audit_signal_code_sha(asof: str, src: Path = SRC, snapshots: Path = SNAPSHOTS) -> dict:
@@ -196,8 +204,14 @@ def main() -> None:
         if not row.get("present"):
             print(f"[{row['asof']}] 无快照")
             continue
+        anchor_txt = ""
+        if row.get("snapshot_has_bars_anchor"):
+            anchor_txt = (f" (n={row.get('bars_anchor_n_symbols')}"
+                          f", missing_day={row.get('bars_anchor_missing_day')}"
+                          f", missing_file={row.get('bars_anchor_missing_file')})")
         print(f"[{row['asof']}] 快照自校验 {'OK' if row['self_verify_ok'] else 'FAIL'}"
-              f" | 快照含 bars: {row['snapshot_contains_bars']}"
+              f" | 快照含原始 bars: {row['snapshot_contains_bars']}"
+              f" | bars 锚点: {'有' if row.get('snapshot_has_bars_anchor') else '无'}{anchor_txt}"
               f" | 拍于 {row.get('snapshot_created_at_utc')}")
     for row in report["labels"]:
         print(f"[label {row['file']}] {row['status']}"

@@ -144,9 +144,67 @@ class BarEventTests(unittest.TestCase):
             self.assertFalse(res["available"])
 
 
+class SnapshotAnchorFieldTests(unittest.TestCase):
+    """2027-01-02 元尺加了 bars_anchor.json → 快照完整性的字段语义要跟着更新。"""
+
+    def _snap(self, root: Path, with_anchor: bool):
+        d = root / "snaps" / "2027-01-04"
+        _write(d / "meta.json", {"asof": "2027-01-04"})
+        if with_anchor:
+            _write(d / "bars_anchor.json", {"asof": "2027-01-04", "n_symbols": 2,
+                                            "closes": {"sh600000": 10.0},
+                                            "missing_day": [], "missing_file": []})
+        # manifest: 最小可用清单（verify 会逐字节核）
+        import hashlib
+        lines = []
+        for fn in sorted(os.listdir(d)):
+            if fn == "manifest.sha256":
+                continue
+            lines.append(f"{hashlib.sha256((d / fn).read_bytes()).hexdigest()}  {fn}")
+        (d / "manifest.sha256").write_text("\n".join(lines) + "\n")
+        return d
+
+    def test_anchor_present_is_reported_and_does_not_claim_bars(self):
+        import code.upstream_drift_audit as uda
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._snap(root, with_anchor=True)
+            row = uda.audit_snapshot_integrity("2027-01-04", )
+            # 直接调函数要指向临时快照根：改模块常量后恢复
+            old = uda.SNAPSHOTS
+            try:
+                uda.SNAPSHOTS = root / "snaps"
+                row = uda.audit_snapshot_integrity("2027-01-04")
+            finally:
+                uda.SNAPSHOTS = old
+            self.assertTrue(row["self_verify_ok"], row["self_verify_msg"])
+            self.assertFalse(row["snapshot_contains_bars"])
+            self.assertTrue(row["snapshot_has_bars_anchor"])
+            self.assertEqual(row["bars_anchor_n_symbols"], 2)
+            self.assertEqual(row["bars_anchor_missing_day"], 0)
+
+    def test_anchor_absent_is_reported_as_none_not_falsey_zero(self):
+        import code.upstream_drift_audit as uda
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._snap(root, with_anchor=False)
+            old = uda.SNAPSHOTS
+            try:
+                uda.SNAPSHOTS = root / "snaps"
+                row = uda.audit_snapshot_integrity("2027-01-04")
+            finally:
+                uda.SNAPSHOTS = old
+            self.assertFalse(row["snapshot_has_bars_anchor"])
+            self.assertIsNone(row["bars_anchor_n_symbols"])
+
+
 class ReadOnlyCliTests(unittest.TestCase):
     def test_cli_reports_snapshot_lacks_bars(self):
-        """快照不含 bars → 标签端没有不可变锚点；这是报告里的关键事实，回归钉住。"""
+        """快照不拷原始 bars（体积/时效）；2027-01-02 起用 bars_anchor.json 作标签端锚点。
+
+        旧快照（12-30/12-31）没有锚点文件 → snapshot_has_bars_anchor=False；两者都要报出来，
+        不能把「没有原始 bars」继续当成「没有锚点」（语义 2027-01-02 已更新）。
+        """
         proc = subprocess.run([sys.executable, str(LAB / "code" / "upstream_drift_audit.py"), "--json"],
                               cwd=LAB, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -155,6 +213,7 @@ class ReadOnlyCliTests(unittest.TestCase):
         for row in report["snapshots"]:
             if row.get("present"):
                 self.assertFalse(row["snapshot_contains_bars"])
+                self.assertIn("snapshot_has_bars_anchor", row)
                 self.assertTrue(row["self_verify_ok"])
 
     def test_cli_writes_nothing(self):

@@ -80,6 +80,10 @@ python3 code/labels.py --all --h 20
   + 各 bars 文件 sha）。`labels.py` 落盘前比对 **asof 日 close（= fwd_ret 的分母）**；不一致 → `[refuse]` 不写盘、
   交人工审计。旧快照（12-30/12-31）没有此文件 → 不比对、stdout 记 `anchor=absent`（不因缺锚点拦住已有流程）。
   只比对 asof 日：target 日 close 属未来，锚点无法预知。
+  **两条落盘路径都要过这道闸**（2027-01-02 元探 5c41 补）：`labels.py` CLI 写 `data/labels/`；
+  P2 的正式标签走 `p2_day.mature_previous` → 自己的 `write_immutable_json`（不经 labels CLI），
+  已同样在落盘前调 `bars_anchor_mismatch`：不一致 → `[refuse]`、不写标签、不评分、计入
+  `n_anchor_blocked`（回归 `tests/test_p2_anchor_guard.py`）。旧快照无锚点 → 不比对。
 - **池的身份 = (sid, signal.py sha256)，不只是 sid**（2027-01-02 元探 5c41 指出的盲区）：`drift_check.py` 的
   `registry` 段除 `added/removed/present_flipped` 外还报 `code_sha_changed`（present 未翻转但代码换版），
   并同时报当日 `scores_changed` / `max_abs_score_delta`。实测 12-31 有 2 路这种情况（4741__evt_first f720a51d→84853f6b、

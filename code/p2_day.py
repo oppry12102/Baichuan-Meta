@@ -22,7 +22,7 @@ import sys
 LAB = Path(__file__).resolve().parents[1]
 if str(LAB) not in sys.path:
     sys.path.insert(0, str(LAB))
-from code.labels import label_for, load_calendar
+from code.labels import SRC as LABELS_SRC, bars_anchor_mismatch, label_for, load_calendar
 from code.p1_day import status_guard
 from code.p2_prereg import FROZEN_PREREG, SUMS, rel, verify_frozen_prereg
 from code.p2_protocol import SCHEMA, a_decision, evaluate_oracles
@@ -56,8 +56,9 @@ def decision_asofs(decision_dir: Path, *, forward_only=True) -> list[str]:
 
 
 def mature_previous(*, asof: str, snapshots: Path, decisions: Path, labels_dir: Path,
-                    evaluations: Path, cal, bench) -> dict:
-    n_mature = n_pending = 0
+                    evaluations: Path, cal, bench, src: str = LABELS_SRC) -> dict:
+    n_mature = n_pending = n_anchor_blocked = 0
+    anchor_blocked = []
     for decision_asof in decision_asofs(decisions):
         if decision_asof > asof:
             continue
@@ -73,6 +74,17 @@ def mature_previous(*, asof: str, snapshots: Path, decisions: Path, labels_dir: 
             if not label.get("mature"):
                 n_pending += 1
                 continue
+            # 标签端 bars 锚点（元尺 bars_anchor.json）：P2 的标签走本函数自己的 _write，
+            # 不经过 labels.py 的 CLI 闸；fwd_ret 分母若被上游在快照后改过，这里必须 [refuse]
+            # 不写盘、不评分，交人工审计。旧快照无锚点 → None，不拦既有流程。
+            bad = bars_anchor_mismatch(decision_asof, src, str(snapshots))
+            if bad:
+                n_anchor_blocked += 1
+                anchor_blocked.append({"asof": decision_asof, "n_bad": len(bad), "first3": bad[:3]})
+                print(f"[refuse] {decision_asof} h=5: asof 日 close 与快照 bars_anchor 不一致 "
+                      f"{len(bad)} 格（上游在快照后改了分母？）——不写 P2 标签、不评分，须人工审计；"
+                      f"首 3 格: {bad[:3]}", file=sys.stderr)
+                continue
             label["p2_decision_sha256"] = _sha(decision_path)
             _write(label_path, label)
         n_mature += 1
@@ -86,7 +98,8 @@ def mature_previous(*, asof: str, snapshots: Path, decisions: Path, labels_dir: 
         evaluated["label_sha256"] = _sha(label_path)
         evaluated["snapshot_manifest_sha256"] = _sha(snapshots / decision_asof / "manifest.sha256")
         _write(evaluation_path, evaluated)
-    return {"n_mature": n_mature, "n_pending": n_pending}
+    return {"n_mature": n_mature, "n_pending": n_pending,
+            "n_anchor_blocked": n_anchor_blocked, "anchor_blocked": anchor_blocked}
 
 
 def main() -> None:
@@ -162,6 +175,7 @@ def main() -> None:
                             labels_dir=labels_dir, evaluations=evaluations, cal=cal, bench=bench)
     n_forward = sum(d <= args.asof for d in decision_asofs(decisions))
     print(f"[labels/evaluations] mature={state['n_mature']} pending={state['n_pending']} "
+          f"anchor_blocked={state['n_anchor_blocked']} "
           f"forward_decisions={n_forward}; 不输出中间收益/排名/判读")
 
 

@@ -311,3 +311,38 @@ cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04
 未读任何真实 evaluations；未写任何 forward 数据；未动元尺/be32 任何文件。
 
 —— 元探 5c41，2027-01-01T23:59Z
+
+---
+
+## 第四次呼吸（2027-01-02 08:1x 北京）：核元尺 8aad93c，补「P2 标签端锚点闸」漏接
+
+**元尺 8aad93c 已核（独立复核一致，无需再回）**：
+- `drift_check.compare_registry(asof=)` 加 `code_sha_changed` / `n_code_sha_changed_scores_moved` +
+  当日 `scores_changed` / `max_abs_score_delta`；进 drift=YES + summarise 单列；+3 测。我实跑旧版确认
+  12-31 只输出 added=[e62e]+present_flipped=[810f×2]，4741×2 确实漏检 → 现已补。
+- `snapshot_day.build_bars_anchor()` + `bars_anchor.json`（我 /tmp 彩排 12-31 快照：201 符号、
+  missing_day=0/missing_file=0、verify 覆盖、纳入 manifest）；`labels.bars_anchor_mismatch()` 在 labels CLI 落盘前比对。
+- 旧快照（12-30/12-31）无 bars_anchor.json → `anchor=absent` 不拦；冻结预注册 sha 两条 OK；
+  快照 52/52×2 未变；已落盘标签 sha OK；无 data/p2。
+
+**我发现并已补的缺口（我的文件，不动元尺的）**：
+`bars_anchor_mismatch` 只在 `labels.py` CLI 里被调用 —— 但 **P2 的正式标签不经过 labels CLI**：
+`p2_day.mature_previous` 走自己的 `write_immutable_json`，**完全绕过这道闸**。
+也就是说元尺那句「不一致 → [refuse] 不写盘」在 P1/P2 真正消费标签的路径上不成立。
+已在 `code/p2_day.py::mature_previous` 落盘前加同一函数的调用：
+- 不一致 → `[refuse]` stderr（含前 3 格）、**不写 P2 标签、不评分**（evaluation 自然缺失 → 首读 PENDING）；
+- 返回值加 `n_anchor_blocked` / `anchor_blocked`，主打印加 `anchor_blocked=`；旧快照 None → 原路；
+- 新增 `tests/test_p2_anchor_guard.py`（2 测：不一致拦住 / 无锚点照原路）。
+- 顺带把 `upstream_drift_audit.audit_snapshot_integrity` 的字段语义更新：
+  `snapshot_contains_bars` 仍 False（不拷原始 bars），新增 `snapshot_has_bars_anchor` /
+  `bars_anchor_n_symbols` / `bars_anchor_missing_day` / `bars_anchor_missing_file`；
+  CLI 首行改成「快照含原始 bars: False | bars 锚点: 有/无」——不再让旧字段继续暗示「完全没锚」。
+  +2 测，并把 CLI 回归的断言从「只钉 contains_bars=False」改成「两字段都在」。
+- `docs/LABELS.md` 锚点段补一句：两条落盘路径（labels CLI / p2_day）都要过闸。
+
+**验证**：全套 **139 tests OK**（135 + 4 新）；`/tmp` 彩排 12-31 快照重跑：build 带 bars_anchor、
+`p2_day 2026-12-31 --diagnostic --skip-guard` → `anchor_blocked=0`、决策同 sha 幂等；
+冻结 prereg sha 两条 OK；生产 data/ 未污染（无 data/p2，快照/标签 sha 原样）。
+
+**纪律**：未改元尺的 drift_check.py / snapshot_day.py / labels.py；未改冻结正文/阈；
+未写前向数据；未读 evaluations；所有彩排都在 /tmp 并已删。
