@@ -246,6 +246,60 @@ class DriftCheckTests(unittest.TestCase):
         self.assertIn("signal_inputs", txt)
         self.assertIn("s1.json", txt)
 
+    def test_window_sliding_only_is_not_tail_change(self):
+        """a94c#1110：上游 cache/val 是「今天−800 天」滚动窗口、forecast/fundamentals limit=12，
+        例行刷新挤掉最老的行（window_evicted）不算修订。全前缀 sha 会天天变（实测 489/510 val 文件），
+        所以判定看 **尾窗（信号看得到的最后 K 行）**：滑动 → prefix 变、tail 不变、sliding_only 计数；
+        只有 tail 变了才是「会让已 settle 日改分」的那一种。"""
+        import hashlib as _h
+        from code.snapshot_day import signal_input_prefix
+        # 需要 > 132 行（tail k=132），否则挤掉最老行也会动尾窗
+        rows = [{"date": f"2025-{m:02d}-{d:02d}", "pe_ttm": 10.0, "total_shares": 100}
+                for m in range(1, 9) for d in range(1, 26)]
+        rows.append({"date": self.asof, "pe_ttm": 10.0, "total_shares": 100})
+        v = self.src / "cache" / "val" / "s1.json"
+        _w(v, {"rows": rows})
+        _w(self.snaps_dir / "signal_inputs_anchor.json", {
+            "asof": self.asof, "created_at_utc": "2027-01-04T14:20:00Z", "not_covered": [],
+            "dirs": {"cache/val": {"available": True, "files": {"s1.json": {
+                "sha256": _h.sha256(v.read_bytes()).hexdigest(),
+                "prefix": signal_input_prefix(str(v), "cache/val", self.asof)}}}}})
+        # 滑动：挤掉最老一行（尾窗 k=132 覆盖不到）→ 前缀变、尾窗不变
+        _w(v, {"rows": rows[1:]})
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        si = res["signal_inputs"]
+        self.assertEqual(si["n_prefix_changed"], 1)
+        self.assertEqual(si["n_tail_changed"], 0)
+        self.assertEqual(si["n_prefix_sliding_only"], 1)
+        self.assertFalse(res["drift"])  # 仍然只报事实
+        self.assertIn("窗口滑动", __import__("code.drift_check", fromlist=["summarise"]).summarise(res))
+        # 追溯改「信号看得到的最后一行」→ 尾窗变
+        rev = [dict(r) for r in rows[1:]]
+        rev[-1]["total_shares"] = 120
+        _w(v, {"rows": rev})
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        si = res["signal_inputs"]
+        self.assertEqual(si["n_tail_changed"], 1)
+        self.assertEqual(si["n_prefix_sliding_only"], 0)
+        self.assertEqual(si["tail_changed"][0]["file"], "s1.json")
+        self.assertEqual(si["tail_changed"][0]["k"], 132)
+        self.assertFalse(res["drift"])
+
+    def test_upstream_revision_ledger_is_read_only_reported(self):
+        """a94c 2027-01-02 新建 state/cache_revision_events.jsonl：只读、只报事实、不猜。"""
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertFalse(res["signal_inputs"]["upstream_revision_ledger"]["available"])
+        p = self.src / "state" / "cache_revision_events.jsonl"
+        p.write_text(json.dumps({"kind": "val", "key": "2026-12-30", "change": "revised",
+                                 "fields": {"total_shares": [1, 2]}, "at": "x"}) + "\n")
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        led = res["signal_inputs"]["upstream_revision_ledger"]
+        self.assertTrue(led["available"])
+        self.assertEqual(led["n_events"], 1)
+        self.assertEqual(led["by_kind"], {"val": 1})
+        self.assertEqual(led["by_change"], {"revised": 1})
+        self.assertIn("upstream_revision_ledger", __import__("code.drift_check", fromlist=["summarise"]).summarise(res))
+
     def test_signal_inputs_absent_in_old_snapshot(self):
         from code.drift_check import summarise
         res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))

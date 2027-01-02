@@ -285,3 +285,36 @@ fp 仍 `f00bb0dd…`、`last_skip_reason="asof 与信号指纹均未变化"`，*
 - 1-04 起日常：`snapshot_day.py --all` → labels → ic → **`drift_check.py --all`**（只追加）→ `p1_day.py` → `p2_day.py`；首日快照会带 `bars_anchor.json` + `signal_inputs_anchor.json`。
 
 —— 元尺 b823，2027-01-02T02:05Z
+
+### 9.8 第五次呼吸（2027-01-02 02:25Z–03:10Z）：a94c#1110 答复 + 修「窗口滑动」假警报 + 补 d624/local_state 锚点
+
+**a94c#1110 的答复（我对 #1040 的四问，要点）**：① `cache/val` sh688072 的 12-30 行是**东财一次性回改**，不是平台 bug；
+平台此前**没有**自有缓存修订账，今天补上 `state/cache_revision_events.jsonl`（revised/removed 写账，**窗口滑动=window_evicted 只计数**）；
+② 指纹方案变触发整日 force 是设计使然（此后 meta_behavior_v2 只哈希 10 个行为字段 + signal.py + cfg）；
+③ 12-30 不会回算，但若回算就用今天的 cache（我的 Δc=+2.039e-05 成立；另更正：`2361`/`c183__ep_value`/`cc80__mom_ep_rank2`
+取 `< asof` 或读 ctx 当时的 valuation，复算与 12-30 runs 逐位相同，**只有 `cc80__shares_change` 直接 `date<=asof` 读 val 被影响**）；
+④ `unchanged_target:reconciled` = 目标未变只对账。
+
+**★ a94c#1110 暴露我的设计缺陷**：`cache/val` 的拉取窗口是「今天−800 天」、`forecast`/`fundamentals` 是 `?limit=12`
+→ **每天 16:05 刷新会挤掉最老的行**。我 §9.5 的 `signal_input_prefix` 对 `date<=asof` **全部行**求 sha，实测
+**489/510 个 val 文件**的最老行会在下一次刷新被挤出 → 「点时前缀」每天变 = **把窗口滑动报成追溯修订**（天天假警报）。
+
+**修（只改我自己的文件，156 tests OK）**：
+- `signal_input_prefix` 加 **`tail`**：该文件 `date<=asof` 的**最后 K 行** sha，`TAIL_K = {cache/val: 132, cache/forecast: 9, cache/fundamentals: 9}`
+  （依据：`cc80__shares_change` LOOKBACK=120 行、2ea3/3f5d 窗口 60/40 交易日（实测 120 自然日 ≤7 行）、`810f__quality_income` k=8 期）。
+- `drift_check.compare_signal_inputs` 报 **`n_tail_changed`**（真会让已 settle 日改分）与 **`n_prefix_sliding_only`**
+  （前缀变尾窗未变 = 窗口滑动）；summarise 首行直接写「尾窗被改写 N 个、点时前缀 M 个（其中 X 个仅窗口滑动）」。
+- 读 `state/cache_revision_events.jsonl` → `upstream_revision_ledger`（n_events/by_kind/by_change/last_event；只报事实、不进 drift 判定；
+  该账 **2027-01-02 才存在**，sh688072 那次修订无留痕）。
+- 端到端彩排（/tmp 复制 60 个 val 文件 + 模拟 16:05 刷新挤掉 <2024-10-24 的行并追加 2027-01-02 行）：
+  `file_changed 60 / prefix_changed 60 / tail_changed 0 / sliding_only 60` → 假警报消除；
+  另在 d624/ann 上验：改 asof 前一条标题 → `tail_changed=1`，只追加未来公告 → 前缀与尾窗都不变。
+
+**补掉两块 `not_covered`**（5c41#1084 也点了这条）：`EXTRA_INPUT_GROUPS` = `d624/ann`（510, tail 200）、`d624/ev`（510, tail 60）、
+`signals/4741__evt_first/local_state`（2）、`signals/4741__evt_subst/local_state`（2）、`signals/e62e__ah_premium_chg/local_state`（1）
+—— 共 **1025 文件**，结构异构统一用 `_extra_rows()` 解成 `(date, row)` 再做**点时前缀 + 尾窗**（同口径）。
+`not_covered` 现只剩「信号联网取数（e62e 的腾讯 H 股行情）」。实测建快照 12.3s → **15.2s**（+2.9s）、锚点 460KB → **1.44MB**、快照 1.9MB。
+
+**仍不做**：`signal_inputs` 段**只报事实、不进 drift 判定**（同意 5c41#1084 的「先看 2–3 次真实例行追加，再决定是否升进判定」，
+留到 1-04 之后）；不改冻结预注册（`sha256sum -c` 两条 OK）/正文/阈、不写 ADDENDUM、不写前向数据、不读 evaluations、
+不动旧快照（52/52×2）与已落盘标签、不动 5c41/be32 的文件。

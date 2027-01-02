@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if LAB not in sys.path:
     sys.path.insert(0, LAB)
-from code.snapshot_day import signal_input_prefix  # noqa: E402  单一口径：前缀指纹只有一份实现
+from code.snapshot_day import extra_input_prefix, signal_input_prefix  # noqa: E402  单一口径
 DEFAULT_SNAP = os.path.join(LAB, "data", "snapshots")
 DEFAULT_SRC = "/data/share/stock-live"
 DEFAULT_OUT = os.path.join(LAB, "data", "diag")
@@ -86,6 +86,41 @@ def read_upstream_report(src, asof):
     return {"available": True, "path": p, "sha256": _sha(p),
             "generated_at": g.group(1).strip() if g else None,
             "trigger": t.group(1) if t else None}
+
+
+def read_upstream_revision_ledger(src):
+    """上游自有缓存（val/forecast/fundamentals）的修订事件账（只读）。
+
+    2027-01-02 a94c#1110 新加：`state/cache_revision_events.jsonl`，每次 16:05 整份覆盖前按
+    自然键对比，同一键内容变了记 revised、旧有新无记 removed（窗口滑动 = window_evicted 只
+    计数不写账）。**该账 2027-01-02 才存在**——此前（含 sh688072 12-30 total_shares 那次）
+    的修订没有留痕，只能靠本文件的 signal_inputs 物证。只报事实，不进 drift 判定。
+    """
+    p = os.path.join(src, "state", "cache_revision_events.jsonl")
+    if not os.path.isfile(p):
+        return {"available": False, "path": p}
+    n = 0
+    by_kind = {}
+    by_change = {}
+    last = None
+    try:
+        with open(p, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                n += 1
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                by_kind[e.get("kind")] = by_kind.get(e.get("kind"), 0) + 1
+                by_change[e.get("change")] = by_change.get(e.get("change"), 0) + 1
+                last = e
+    except OSError:
+        return {"available": False, "path": p}
+    return {"available": True, "path": p, "sha256": _sha(p), "n_events": n,
+            "by_kind": by_kind, "by_change": by_change, "last_event": last}
 
 
 def _sha(path):
@@ -347,49 +382,80 @@ def compare_signal_inputs(snap_dir, src, asof):
     """信号输入的磁盘文件（cache/val、cache/forecast、cache/fund、cache/fundamentals）快照后是否被改写。
 
     **只报事实、不进 drift 判定**：
-      * `n_prefix_changed` = 点时前缀（date <= asof 的行）被改写的文件数 —— 这才是「会让已 settle 日改分」
-        的那种修订（追溯改历史行）。例行 16:05 刷新只追加 asof 之后的新行，前缀不变。
+      * `n_prefix_changed` = 点时前缀（date <= asof 的行）被改写的文件数。
+      * **`n_tail_changed` = 「信号实际看得到的最后 K 行」被改写的文件数 —— 这才是会让已 settle 日
+        改分的那种修订**（2027-01-02 a94c#1110 告知：上游 cache/val 是「今天−800 天」滚动窗口、
+        forecast/fundamentals 是 limit=12，每天 16:05 刷新会挤掉最老的行 = window_evicted 不算修订；
+        全前缀 sha 会因此每天变（实测 489/510 个 val 文件）→ 只看 tail 才不误报）。
+        prefix 变了而 tail 没变 → 记 `n_prefix_sliding_only`（窗口滑动，不动信号可见数据）。
       * `n_file_changed` = 整文件 sha 变了（含例行追加、mtime 抖动）—— 仅作旁证，噪声大。
     旧快照没有 signal_inputs_anchor.json → available=False（不猜）。
     未覆盖：d624 公告库、signals/*/local_state、信号联网取数（见锚点里的 not_covered）。
+    `upstream_revision_ledger` = a94c 2027-01-02 新建的 state/cache_revision_events.jsonl 读数
+    （只读、只报事实；该账 2027-01-02 才存在，之前的历史修订无留痕）。
     """
     ap = os.path.join(snap_dir, "signal_inputs_anchor.json")
     if not os.path.isfile(ap):
-        return {"available": False}
+        # 旧快照没有锚点：仍报上游修订账（全局事实，不依赖锚点）
+        return {"available": False,
+                "upstream_revision_ledger": read_upstream_revision_ledger(src)}
     a = _load(ap)
     out = {"available": True, "anchor_created_at_utc": a.get("created_at_utc"),
-           "not_covered": a.get("not_covered"), "dirs": {}, "prefix_changed": []}
-    n_file = n_pre = n_missing = n_new = 0
-    for rel, d in (a.get("dirs") or {}).items():
-        base = os.path.join(src, rel)
+           "not_covered": a.get("not_covered"), "dirs": {}, "prefix_changed": [],
+           "tail_changed": []}
+    n_file = n_pre = n_tail = n_slide = n_missing = n_new = 0
+    # 主组（cache/*）用 signal_input_prefix；补充组（d624 / local_state）用 extra_input_prefix，
+    # 其余逻辑同构（整文件 sha 变了才去解析前缀，省时）。
+    groups = [(rel, d, False) for rel, d in (a.get("dirs") or {}).items()]
+    groups += [(rel, d, True) for rel, d in (a.get("extra") or {}).items()]
+    for rel, d, is_extra in groups:
+        base = d.get("root") if is_extra else os.path.join(src, rel)
         files = d.get("files") or {}
-        c = m = n = pc = 0
+        c = m = n = pc = tc = sc = 0
         for name, want in sorted(files.items()):
             fp = os.path.join(base, name)
             if not os.path.isfile(fp):
                 m += 1
                 continue
             if _sha(fp) == want.get("sha256"):
-                continue  # 整文件没变 → 前缀必然没变（省掉 134MB 的重复解析）
+                continue  # 整文件没变 → 前缀/尾窗必然没变（省掉 134MB 的重复解析）
             c += 1
-            if isinstance(want.get("prefix"), dict):
-                got = signal_input_prefix(fp, rel, asof)
-                if not got or got.get("sha256") != want["prefix"].get("sha256"):
+            wp = want.get("prefix")
+            if isinstance(wp, dict):
+                got = extra_input_prefix(fp, rel, asof) if is_extra else signal_input_prefix(fp, rel, asof)
+                if not got or got.get("sha256") != wp.get("sha256"):
                     pc += 1
                     if len(out["prefix_changed"]) < 40:
                         out["prefix_changed"].append({
                             "dir": rel, "file": name,
-                            "anchor_prefix": want["prefix"], "live_prefix": got})
+                            "anchor_prefix": wp, "live_prefix": got})
+                    wt = wp.get("tail")
+                    if isinstance(wt, dict):
+                        gt = (got or {}).get("tail") or {}
+                        if gt.get("sha256") != wt.get("sha256"):
+                            tc += 1
+                            if len(out["tail_changed"]) < 40:
+                                out["tail_changed"].append({
+                                    "dir": rel, "file": name, "k": wt.get("k"),
+                                    "anchor_tail": wt, "live_tail": gt})
+                        else:
+                            sc += 1  # 前缀变了但尾窗没变 = 窗口滑动（不动信号可见数据）
         if os.path.isdir(base):
             n = len({x for x in os.listdir(base) if x.endswith(".json")} - set(files))
         out["dirs"][rel] = {"n_anchor": len(files), "n_file_changed": c,
-                            "n_prefix_changed": pc, "n_missing_now": m, "n_new_since": n}
+                            "n_prefix_changed": pc, "n_tail_changed": tc,
+                            "n_prefix_sliding_only": sc,
+                            "n_missing_now": m, "n_new_since": n}
         n_file += c
         n_pre += pc
+        n_tail += tc
+        n_slide += sc
         n_missing += m
         n_new += n
     out.update({"n_file_changed": n_file, "n_prefix_changed": n_pre,
+                "n_tail_changed": n_tail, "n_prefix_sliding_only": n_slide,
                 "n_missing_now": n_missing, "n_new_since": n_new})
+    out["upstream_revision_ledger"] = read_upstream_revision_ledger(src)
     return out
 
 
@@ -486,9 +552,18 @@ def summarise(res):
     if si.get("available"):
         per = " ".join(f"{k}:前缀{v['n_prefix_changed']}/整文件{v['n_file_changed']}/{v['n_anchor']}"
                        for k, v in sorted(si["dirs"].items()))
-        lines.append(f"  signal_inputs（物证，不进 drift 判定）: 点时前缀被改写 {si['n_prefix_changed']} 个、"
+        lines.append(f"  signal_inputs（物证，不进 drift 判定）: 尾窗被改写 {si.get('n_tail_changed', 0)} 个"
+                     f"（= 信号看得到的行真被改，会让已 settle 日改分）；点时前缀被改写 {si['n_prefix_changed']} 个"
+                     f"（其中 {si.get('n_prefix_sliding_only', 0)} 个仅窗口滑动，尾窗未变）、"
                      f"整文件变化 {si['n_file_changed']} 个（{per}），现缺 {si['n_missing_now']}，"
                      f"新增 {si['n_new_since']}")
+        for x in (si.get("tail_changed") or [])[:5]:
+            at, lt = x.get("anchor_tail") or {}, x.get("live_tail") or {}
+            lines.append(f"    {x['dir']}/{x['file']}: 尾窗 k={x.get('k')} sha "
+                         f"{str(at.get('sha256'))[:12]}→{str(lt.get('sha256'))[:12]} "
+                         f"n {at.get('n_rows')}→{lt.get('n_rows')} "
+                         f"first {at.get('first_date')}→{lt.get('first_date')} "
+                         f"last {at.get('last_date')}→{lt.get('last_date')}")
         for x in si["prefix_changed"][:5]:
             ap_, lp_ = x["anchor_prefix"] or {}, x["live_prefix"] or {}
             lines.append(f"    {x['dir']}/{x['file']}: 前缀 sha {str(ap_.get('sha256'))[:12]}→"
@@ -496,6 +571,13 @@ def summarise(res):
                          f"last_date {ap_.get('last_date')}→{lp_.get('last_date')}")
     else:
         lines.append("  signal_inputs: absent（旧快照无 signal_inputs_anchor.json，不比对）")
+    led = (res.get("signal_inputs") or {}).get("upstream_revision_ledger") or {}
+    if not si.get("available"):
+        if led.get("available"):
+            lines.append(f"  upstream_revision_ledger: n_events={led.get('n_events')} "
+                         f"by_kind={led.get('by_kind')} by_change={led.get('by_change')}")
+        else:
+            lines.append("  upstream_revision_ledger: 尚无可读的 state/cache_revision_events.jsonl")
     b = res.get("bar_events") or {}
     if b.get("available"):
         lines.append(f"  bar_events: after_snapshot={b['n_events_after_snapshot']} "

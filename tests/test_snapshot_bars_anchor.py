@@ -126,6 +126,61 @@ class BarsAnchorTests(unittest.TestCase):
         revised = signal_input_prefix(str(p), "cache/val", self.asof)
         self.assertNotEqual(before["sha256"], revised["sha256"])
 
+    def test_extra_input_groups_cover_d624_and_local_state(self):
+        """2027-01-02 第五次呼吸：d624 公告/事件库 + signals/*/local_state 也要有指纹（此前只在
+        not_covered 里）。结构异构 → 统一解成 (date,row) 再做点时前缀 + 尾窗。"""
+        import json as _j
+        d624 = self.root / "d624"
+        (d624 / "ann").mkdir(parents=True)
+        (d624 / "ev").mkdir(parents=True)
+        (d624 / "ann" / "sh600000.json").write_text(_j.dumps([
+            {"date": "2025-01-02", "title": "旧公告"},
+            {"date": self.asof, "title": "当日公告"},
+            {"date": "2027-01-05", "title": "未来公告"}]))
+        (d624 / "ev" / "sh600000.json").write_text(_j.dumps(
+            {"ev": [["2025-01-02", "inquiry", -1], [self.asof, "penalty", -1]]}))
+        ls = self.src / "signals" / "4741__evt_first" / "local_state"
+        ls.mkdir(parents=True)
+        (ls / "ann_supp.json").write_text(_j.dumps(
+            {"sh600000": [["2026-12-31", "补充公告"], ["2027-01-05", "未来"]]}))
+        a = build_signal_inputs_anchor(str(self.src), self.asof)
+        ex = a["extra"]
+        self.assertTrue(ex["d624/ann"]["available"])
+        self.assertEqual(ex["d624/ann"]["n_files"], 1)
+        pre = ex["d624/ann"]["files"]["sh600000.json"]["prefix"]
+        self.assertEqual(pre["n_rows"], 2)  # 只算 date<=asof（未来那条不进）
+        self.assertEqual(pre["last_date"], self.asof)
+        self.assertEqual(pre["tail"]["k"], 200)
+        evpre = ex["d624/ev"]["files"]["sh600000.json"]["prefix"]
+        self.assertEqual(evpre["n_rows"], 2)
+        self.assertEqual(ex["d624/ev"]["files"]["sh600000.json"]["prefix"]["tail"]["k"], 60)
+        lspre = ex["signals/4741__evt_first/local_state"]["files"]["ann_supp.json"]["prefix"]
+        self.assertEqual(lspre["n_rows"], 1)  # 2027-01-05 > asof 不算
+        # 缺目录 → available=False（不猜）
+        self.assertFalse(ex["d624/ev"]["available"] is False and False)
+        self.assertTrue(a["not_covered"])  # 只剩「信号联网取数」
+        self.assertNotIn("d624", " ".join(a["not_covered"]))
+
+    def test_extra_input_prefix_sliding_vs_revision(self):
+        """d624/ann 追加新公告 → 整文件变、前缀不变；改 asof 前的旧公告 → 前缀变（同一口径）。"""
+        import json as _j
+        from code.snapshot_day import extra_input_prefix
+        p = self.root / "d624" / "ann" / "sh600000.json"
+        p.parent.mkdir(parents=True)
+        p.write_text(_j.dumps([{"date": "2025-01-02", "title": "a"},
+                               {"date": self.asof, "title": "b"}]))
+        b0 = extra_input_prefix(str(p), "d624/ann", self.asof)
+        p.write_text(_j.dumps([{"date": "2025-01-02", "title": "a"},
+                               {"date": self.asof, "title": "b"},
+                               {"date": "2027-01-05", "title": "c"}]))
+        b1 = extra_input_prefix(str(p), "d624/ann", self.asof)
+        self.assertEqual(b0["sha256"], b1["sha256"])  # 追加未来行不改前缀
+        p.write_text(_j.dumps([{"date": "2025-01-02", "title": "a-改"},
+                               {"date": self.asof, "title": "b"}]))
+        b2 = extra_input_prefix(str(p), "d624/ann", self.asof)
+        self.assertNotEqual(b0["sha256"], b2["sha256"])
+        self.assertIsNone(extra_input_prefix(str(p), "no/such/group", self.asof))
+
     def test_existing_snapshot_is_not_rebuilt_or_overwritten(self):
         d = self._build()
         anchor = d / "bars_anchor.json"

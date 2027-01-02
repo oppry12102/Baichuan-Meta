@@ -22,9 +22,13 @@
   bars_anchor.json       universe+bench 在 asof 日的 close 原样值 + 各 bars 文件 sha256（标签端锚点，
                          2027-01-02 加：labels.py 落盘前比对；旧快照无此文件时 labels.py 不比对、只记 absent）
   signal_inputs_anchor.json  cache/{val,forecast,fund,fundamentals} 整文件 sha256+size+mtime_ns
-                         +（val/forecast/fundamentals）点时前缀
-                         sha256（只哈希 date<=asof 的行；信号绕过 ctx 直读的磁盘输入，2027-01-02 加：
-                         只作物证、不改任何判据、不进 drift 判定；旧快照无此文件 → drift_check 记 absent）
+                         +（val/forecast/fundamentals）点时前缀 sha256 + 尾窗（最后 K 行）sha256
+                         + extra 组：d624/{ann,ev} 与 signals/*/local_state（同格式）
+                         （2027-01-02 加；只作物证、不改任何判据、不进 drift 判定；
+                          旧快照无此文件 → drift_check 记 absent；
+                          尾窗 = 信号真看得到的最后 K 行 —— 上游 val 是「今天−800 天」滚动窗口、
+                          forecast/fundamentals 是 limit=12，例行刷新会挤掉最老的行，全前缀 sha
+                          会天天变（a94c#1110），只有尾窗变才是会让已 settle 日改分的修订）
   manifest.sha256        sha256sum 格式清单（覆盖上面全部文件，除 manifest 自身）
 """
 import argparse, hashlib, json, os, shutil, sys, time
@@ -98,11 +102,38 @@ def build_bars_anchor(src, asof, universe):
 
 
 SIGNAL_INPUT_DIRS = ("cache/val", "cache/forecast", "cache/fund", "cache/fundamentals")
-SIGNAL_INPUTS_NOT_COVERED = ["d624 公告库（4741 两路）", "signals/*/local_state", "信号联网取数（如 e62e__ah_premium_chg 的 H 股）"]
+# 2027-01-02（第五次呼吸）再补两处：d624 公告/事件库（4741__evt_first / 4741__evt_subst 直读）
+# 与 signals/*/local_state（4741 的 ann_supp.json、e62e__ah_premium_chg 的 hk_qfq_recent.json）。
+# 都在本仓之外、都不进 ctx —— 上游改了它们同样不会改 registry / signal.py sha / meta 行为字段，
+# 却会改分。只记「整文件 sha + 点时前缀（date<=asof 的行）+ 尾窗」，**不拷内容**。
+# d624 是 510 只 × 2 目录（ann/ev），整库 89MB；按文件记 sha 即可（一个 symbol 一个文件）。
+EXTRA_INPUT_GROUPS = {
+    # d624 与 stock-live 同级（<share>/d624/…）；用 __dir__ 前缀表示「src 的上一级」→ 临时目录彩排也能测
+    "d624/ann": {"root": "__dir__d624/ann", "key": "date", "tail_k": 200},
+    "d624/ev": {"root": "__dir__d624/ev", "key": "date@list0", "tail_k": 60},
+    "signals/4741__evt_first/local_state": {"root": "__src__signals/4741__evt_first/local_state",
+                                            "key": "date@list0.dict", "tail_k": 60},
+    "signals/4741__evt_subst/local_state": {"root": "__src__signals/4741__evt_subst/local_state",
+                                            "key": "date@list0.dict", "tail_k": 60},
+    "signals/e62e__ah_premium_chg/local_state": {"root": "__src__signals/e62e__ah_premium_chg/local_state",
+                                                 "key": "date@dates", "tail_k": 30},
+}
+SIGNAL_INPUTS_NOT_COVERED = ["信号联网取数（如 e62e__ah_premium_chg 的 H 股腾讯行情）"]
 # 只对行结构明确的两类目录做「点时前缀」指纹：只哈希 date <= asof 的行 = 信号在 asof 日可能读到的全部历史。
 # cache/fund 是异构 dict（按 symbol 嵌套、日期字段不统一），只记整文件 sha。
 PREFIX_SPEC = {"cache/val": "date", "cache/forecast": "NOTICE_DATE",
                 "cache/fundamentals": "NOTICE_DATE"}
+# 「信号实际看得到的尾部 K 行」= 每文件 date<=asof 的最后 K 行（按日期升序）。
+# 为什么要有这一层（2027-01-02 a94c#1110 告知）：上游 cache/val 是「今天−800 天」滚动窗口、
+# forecast/fundamentals 是 ?limit=12，每天 16:05 刷新会把**最老的行挤出窗口**（a94c 标
+# window_evicted，不算修订）。全前缀 sha 会因此每天变（实测 489/510 个 val 文件），把窗口滑动
+# 误报成「历史被追溯修订」。tail 指纹只看信号真正会读的那一段：例行滑动动不到它，
+# 只有「信号看得到的行被改写」才变——那才是会在下一次重算里改分的那种修订。
+# K 取值 = 信号回看深度的上界 + 余量：
+#   val 132  ← cc80__shares_change LOOKBACK=120 行（2361/c183 取 asof 前最后一行）
+#   forecast 9 ← 2ea3 WINDOW=60 / 3f5d WINDOW=40 交易日（实测任意 120 自然日内 ≤7 行）；limit=12
+#   fundamentals 9 ← 810f__quality_income k=8 期（bb4b 取最新 + 同年度上期）；limit=12
+TAIL_K = {"cache/val": 132, "cache/forecast": 9, "cache/fundamentals": 9}
 
 
 def sha256_file_str(text, encoding="utf-8"):
@@ -131,9 +162,103 @@ def signal_input_prefix(path, rel, asof):
     sel = [r for r in rows if isinstance(r, dict) and (r.get(key) or "")[:10] <= asof]
     sel.sort(key=lambda r: (r.get(key) or "")[:10])
     body = json.dumps(sel, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return {"sha256": sha256_file_str(body), "n_rows": len(sel),
-            "last_date": (sel[-1].get(key) or "")[:10] if sel else None,
-            "scope": f"rows with {key}<=asof"}
+    out = {"sha256": sha256_file_str(body), "n_rows": len(sel),
+           "last_date": (sel[-1].get(key) or "")[:10] if sel else None,
+           "scope": f"rows with {key}<=asof"}
+    k = TAIL_K.get(rel)
+    if k:
+        tail = sel[-k:]
+        tbody = json.dumps(tail, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        out["tail"] = {"k": k, "sha256": sha256_file_str(tbody), "n_rows": len(tail),
+                       "first_date": (tail[0].get(key) or "")[:10] if tail else None,
+                       "last_date": (tail[-1].get(key) or "")[:10] if tail else None,
+                       "scope": f"last {k} rows with {key}<=asof"}
+    return out
+
+
+def _extra_rows(obj, key):
+    """把 5 类异构输入文件统一解成 [(date10, row), ...]（无法解析 → None，不猜）。"""
+    if key == "date":                      # d624/ann: list[dict{date,...}]
+        if not isinstance(obj, list):
+            return None
+        out = []
+        for r in obj:
+            if isinstance(r, dict):
+                d = (r.get("date") or "")[:10]
+                out.append((d, r))
+        return out
+    if key == "date@list0":                # d624/ev: {"ev": [[date,type,score],...]}
+        rows = obj.get("ev") if isinstance(obj, dict) else obj
+        if not isinstance(rows, list):
+            return None
+        out = []
+        for r in rows:
+            if isinstance(r, (list, tuple)) and r:
+                out.append((str(r[0])[:10], list(r)))
+        return out
+    if key == "date@list0.dict":           # ann_supp.json: {sym: [[date,title],...]}
+        if not isinstance(obj, dict):
+            return None
+        out = []
+        for sym in sorted(obj):
+            rows = obj.get(sym)
+            if not isinstance(rows, list):
+                continue
+            for r in rows:
+                if isinstance(r, (list, tuple)) and r:
+                    out.append((str(r[0])[:10], [sym, str(r[0])[:10], r[1] if len(r) > 1 else None]))
+        return out
+    if key == "date@dates":                # hk_qfq_recent.json: {code:{dates:[],closes:[]}}
+        if not isinstance(obj, dict):
+            return None
+        out = []
+        for code in sorted(obj):
+            v = obj.get(code)
+            if not isinstance(v, dict):
+                continue
+            ds = v.get("dates") or []
+            cs = v.get("closes") or []
+            for d, c in zip(ds, cs):
+                out.append((str(d)[:10], [code, str(d)[:10], c]))
+        return out
+    return None
+
+
+def extra_input_prefix(path, group, asof):
+    """d624 / local_state 的点时前缀 + 尾窗指纹（只读；结构异构 → 统一解成 (date,row) 再规范化）。
+
+    与 cache/val 等同一道理：整文件 sha 会因为「追加 asof 之后的新行」而变，
+    只有 date<=asof 的行被改写才是会让已 settle 日改分的修订。
+    返回 None：解析失败/结构不认得（不猜、不补）。
+    """
+    spec = EXTRA_INPUT_GROUPS.get(group)
+    if not spec:
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            obj = json.load(f)
+    except (OSError, ValueError):
+        return None
+    pairs = _extra_rows(obj, spec["key"])
+    if pairs is None:
+        return None
+    sel = sorted([p for p in pairs if p[0] and p[0] <= asof], key=lambda p: p[0])
+    body = json.dumps([p[1] for p in sel], ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"))
+    out = {"sha256": sha256_file_str(body), "n_rows": len(sel),
+           "last_date": sel[-1][0] if sel else None,
+           "scope": f"rows with {spec['key']}<=asof"}
+    k = spec.get("tail_k")
+    if k:
+        tail = sel[-k:]
+        tbody = json.dumps([p[1] for p in tail], ensure_ascii=False, sort_keys=True,
+                           separators=(",", ":"))
+        out["tail"] = {"k": k, "sha256": sha256_file_str(tbody), "n_rows": len(tail),
+                       "first_date": tail[0][0] if tail else None,
+                       "last_date": tail[-1][0] if tail else None,
+                       "scope": f"last {k} rows with {spec['key']}<=asof"}
+    return out
+
 
 
 def build_signal_inputs_anchor(src, asof):
@@ -147,8 +272,11 @@ def build_signal_inputs_anchor(src, asof):
     （fundamentals 的 NOTICE_DATE<asof 过滤就是 ctx["fundamentals"] 的口径）；fund 异构只记整文件。
     未覆盖项如实列出，缺目录记 available=False，不猜不补。
     """
-    out = {"asof": asof, "created_at_utc": utcnow(), "covered": list(SIGNAL_INPUT_DIRS),
+    out = {"asof": asof, "created_at_utc": utcnow(),
+           "covered": list(SIGNAL_INPUT_DIRS) + [f"extra:{k}" for k in EXTRA_INPUT_GROUPS],
            "prefix_spec": {k: f"rows with {v}<=asof" for k, v in PREFIX_SPEC.items()},
+           "tail_k": dict(TAIL_K),
+           "extra_tail_k": {k: v.get("tail_k") for k, v in EXTRA_INPUT_GROUPS.items()},
            "not_covered": list(SIGNAL_INPUTS_NOT_COVERED), "dirs": {}, "n_files": 0}
     for rel in SIGNAL_INPUT_DIRS:
         d = os.path.join(src, rel)
@@ -168,6 +296,32 @@ def build_signal_inputs_anchor(src, asof):
             out["n_files"] += len(files)
         else:
             out["dirs"][rel] = {"available": False, "n_files": 0, "files": {}}
+    # 3) 补充组：d624 公告/事件库 + signals/*/local_state（2027-01-02 第五次呼吸补）
+    out["extra"] = {}
+    out["n_extra_files"] = 0
+    for group, spec in EXTRA_INPUT_GROUPS.items():
+        root = spec["root"]
+        if root.startswith("__src__"):
+            root = os.path.join(src, root[len("__src__"):])
+        elif root.startswith("__dir__"):
+            root = os.path.join(os.path.dirname(src.rstrip("/")), root[len("__dir__"):])
+        files = {}
+        if os.path.isdir(root):
+            for name in sorted(os.listdir(root)):
+                fp = os.path.join(root, name)
+                if not name.endswith(".json") or not os.path.isfile(fp):
+                    continue
+                st = os.stat(fp)
+                ent = {"sha256": sha256_file(fp), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
+                pre = extra_input_prefix(fp, group, asof)
+                if pre:
+                    ent["prefix"] = pre
+                files[name] = ent
+            out["extra"][group] = {"available": True, "root": root,
+                                   "n_files": len(files), "files": files}
+            out["n_extra_files"] += len(files)
+        else:
+            out["extra"][group] = {"available": False, "root": root, "n_files": 0, "files": {}}
     return out
 
 

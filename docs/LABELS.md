@@ -104,9 +104,18 @@ python3 code/labels.py --all --h 20
   meta 行为字段，却会在下一次重算里改分（实测 `cache/val/sh688072.json` 的 12-30 行 `total_shares` 292,173,270→296,942,120，
   4 路受 val 影响的信号在 3 只股票上改分，对 P1 的 `c` 贡献 +1.416e-05；纯浮点 10 路对 `c` 精确为 0）。
   快照新带 `signal_inputs_anchor.json`：`cache/{val,forecast,fund,fundamentals}` 整文件 sha256+size+mtime_ns，
-  val/forecast/fundamentals 另记**点时前缀 sha256**
-  （只哈希 `date<=asof` 的行：例行 16:05 追加不改前缀，追溯改历史行才改）；未覆盖项如实列在 `not_covered`。
+  val/forecast/fundamentals 另记**点时前缀 sha256**（只哈希 `date<=asof` 的行）
+  + **尾窗 sha256**（`tail`：该文件 `date<=asof` 的**最后 K 行**，K=val 132 / forecast 9 / fundamentals 9）； 
+  另加 `extra` 组：`d624/{ann,ev}`（4741 两路）与 `signals/*/local_state`（4741 的 ann_supp.json、
+  e62e__ah_premium_chg 的 hk_qfq_recent.json）同格式指纹（2027-01-02 第五次呼吸补，此前只在 `not_covered`）。
+  **为什么要有尾窗**：上游 `cache/val` 是「今天−800 天」滚动窗口、`forecast`/`fundamentals` 是 `?limit=12`
+  （a94c#1110），每天 16:05 刷新会挤掉最老的行（`window_evicted`，不算修订）→ 全前缀 sha 天天变
+  （实测 489/510 个 val 文件）。所以 `drift_check.signal_inputs` 报 `n_tail_changed`（信号看得到的行
+  真被改 = 会让已 settle 日改分）与 `n_prefix_sliding_only`（前缀变但尾窗没变 = 窗口滑动），
+  并读 a94c 新建的 `state/cache_revision_events.jsonl`（`upstream_revision_ledger`，只报事实；
+  该账 2027-01-02 才存在，之前的修订无留痕）。
   `drift_check` 的 `signal_inputs` 段**只报事实、不进 drift 判定**；旧快照无此文件 → `absent`。
+  未覆盖只剩「信号联网取数」（e62e 的腾讯 H 股行情，属外部世界，无法锚）。
 - **12-30/12-31 旧快照的 `signal_inputs` 锚点缺失** → 这两天的输入修订已发生但当时无锚点，只能靠本报告 §9.2 的事后物证。
 - 2027-01-02 实测：12-30 的 runs 逐字节相同（**但今天用 `cache/val` 重算 `cc80__shares_change` 的 12-30 分会变**，见上）；
   12-31 有漂移（15/47 信号分数差 = e62e 定义修复 59/200 + 4 路 val 修订 3 只 + 5 路纯浮点；母曲线同 sha）。三轮重算的时间线、
