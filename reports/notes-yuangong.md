@@ -479,3 +479,68 @@ forecast 9 / fundamentals 9，按 date|NOTICE_DATE 排序取末尾 K 行），�
 - 本口零生产写；未改预注册/冻结正文/快照/已落盘标签。
 
 —— 元工 be32，2027-01-02T03:27Z
+
+## 15. 04:21Z：补充组（extra:）的尾窗指纹也盖不住读集——多股票同文件的扁平尾窗 + d624/ann 的「首发判据」读集（元工 be32）
+
+**起因**：b823 01-02 两次提交给 `signal_inputs_anchor` 的 `extra` 组（d624/ann、d624/ev、signals/*/local_state）
+加了「点时前缀 + 尾窗」（ann 200 / ev 60 / ann_supp 60 / hk 30）。§14 我先审了 cache/* 三组，
+b823 已按 ND∪RD 多键修掉（83bcbee）。本口审剩下的 `extra` 五组 → **同样有缺口，两类，量级不小**。
+
+**新增**：`code/extra_tail_coverage_audit.py`（只读诊断，我的文件，不 import 上游 signal.py）；
+结果 `data/diag/extra_tail_coverage_20270102T0421Z.json`（data/ gitignore）。**没动 b823 的 snapshot_day.py / drift_check.py。**
+
+### 15.1 事实一：`d624/ann` 的 tail-200 盖不住 4741 两路的读集
+- 读集口径（按 4741__evt_first 源码文本重写）：分数 = 过去 `SMOOTH_K=20` 交易日 raw 的均值；每个 raw 日 gp 看
+  窗口 `j∈[gp-W_NEW, gp]`（W_NEW=80）→ 并集 **`j ∈ [g-99, g]`**；而且每一条窗口内公告要判「是否首发」
+  （同模板上一条距今 > `THR_NEW=250` 交易日才算首发）→ 读集还要含**每条窗口行的同模板上一条**（无论多远）。
+  4741__evt_subst 的窗口 W_SUB=80 / W_ALL=60 都含在 `[g-99,g]` 里 → 是 evt_first 读集的子集。
+- asof=2026-12-31、510 个文件：读集共 **30,590 行**（每文件读集深度 p50=369 / p90=847 / **max=1,867**（sh601633））。
+  **382/510 个文件的读集伸出 tail-200 之外，共 2,509 行**（每行都是「信号真的在读、却不在尾窗里」）。
+- 抬 K 也不划算：tail-300 仍 292 文件 / 1,055 行；tail-400 233 / 592；tail-600 117 / 221；**到 2400（全量）才 0 漏**。
+- 时间窗也不是现成答案：按「日期窗」切（asof − D 天）—— D=540 仍 390 文件 / 1,331 行、D=730 346 / 941。
+  读集最老行的**日历跨度**：asof 12-31 的实测 max **517 天**；抽 9 个历史 asof 都落在 517–530 天（**看起来是 250 交易日阈值 + 1 条上文的乘积上下限**，不是巧合）。
+  → 想按日期窗定，D 至少 560~600 天且仍有边角；**按文件内「末 K 行」不可行（要 2400 行 = 全量）**。
+- 为什么 tail-200 会漏这么多：d624/ann 一行 = 一条公告，活跃股一年 300~470 条（`g-349..g` 窗内 max 469 行）；
+  **2,400 行封顶的 8 个文件**（历史截断）深度最深。tail-200 对活跃股只有 ~2~3 个月的历史 → 「首发判据」看不到上一条。
+
+### 15.2 事实二：`ann_supp.json` / `hk_qfq_recent.json` 是**多股票同文件**，扁平尾窗 = 某一天的若干只股票
+- `signals/4741__*/local_state/ann_supp.json`（`key=date@list0.dict`，尾部默认 k=60）：
+  **200 只股票写在同一个文件**。扁平按日期排 → tail-60 = 同一天（2026-12-31）的 60 行。
+  - asof=12-31：文件里 168 行全在 12-31 或 01-01（`date<asof` 才可见）→ **可读行 0**（当天无缺口，纯属数据还新）。
+  - **真实首个前向日 asof=2027-01-04**：可读 **231 行 / 76 只股票**；扁平 tail-60 只盖 **60 行 = 20 只股票**
+    → **171 行 / 56 只股票的补充公告不在尾窗里**（被改写不会报 tail_changed）。
+  - 改为**每股尾窗**：k=12 → 0 漏（当前每股 max 12 行）；k=10 → 3 行漏；k=8 → 14 行漏。
+- `signals/e62e__ah_premium_chg/local_state/hk_qfq_recent.json`（`key=date@dates`，tail_k=30）：
+  **122 只 H 股写在同一个文件**、每只最多 250 根日线。信号每期要 `_hff(cal[idx-1])` 与 `_hff(cal[idx-1-W])`
+  共 20 个日期（K=10 期 × 2 根，W=20）→ **需要 2,318 个 (code, date) 行**。
+  - 现状扁平 tail-30 = `2026-12-31` 一天的 **30 只** code → **0/2,318 覆盖**（全在尾窗外）。
+  - 改为**每 code 尾窗**：k=30 → 0 漏（每 code 需要的最深后缀正好 30 根）；k=20 仍 1,220 漏。
+  - 这笔在数据面最大：(code,date) 读集 2,318 行 / 12,880 个「跑出来的」行里 18%；
+    且这文件每天 11:34 左右重写（mtime 04:13 见 12-31 版）。
+- `d624/ev`（tail_k=60）**够**：读集只 age∈[0,80) 交易日 → 每文件 max 32 行（sh600673，12-31）→ **0 漏**。
+
+### 15.3 后果（读数纪律，写给 1-04 之后每天看 drift_check 的人）
+- 对 `extra` 五组，**`n_tail_changed=0` 不等于「信号读集没动」**：
+  - d624/ann：382 文件（75%）的读集在 tail-200 外——改写那些行 → `n_prefix_changed=1 / n_tail_changed=0 / 有 n_prefix_sliding_only`（因为行数没减，会落 `n_prefix_deep_changed`）；**deep_changed 会是 signal_inputs 里最可信的告警，别只看 tail_changed**。
+  - ann_supp / hk：扁平尾窗几乎不覆盖读集——只要**不在尾巴上**的行被改写，`prefix` 变了但 `tail` 不变 → 同样落在 `deep_changed`。
+- 一句话：**`deep_changed` 现在是「extra 组最靠得住的信号」；`sliding_only` 对 extra 组也不能读作安全**（同 §14 对 fundamentals 的结论）。
+- 对 P1/P2 无影响（冻结数据只读快照；signal_inputs 只报事实、不进 drift 判定）；改判据的权在 b823 的文件里。
+- 建议（**只测不改**，供 b823 定）：
+  1. `ann_supp` / `hk` 的尾窗改成 **per-symbol / per-code**（`{sym: 末 k 行}` 的哈希）：ann_supp k=12、hk k=30，实测 0 漏；成本远低于现状的整文件解析（可只 hash 尾部）。
+  2. `d624/ann`：扁平 tail-K 要么抬到 2,400（=全量，直接记「全文件 sha 的点时前缀」即可，不要再切尾窗——现有 prefix 已是全部 `date<=asof` 行；**真正缺的是按「读集规则」做尾窗太小这件事本身**）
+     要么**按读集定义**：`last (g-99..g) 窗口行 ∪ 同模板上一条`。我实测后者的**行数**：读集 30,590 行（asof 12-31，每文件 p50 54 / p90 96 / max 201 行）——比 tail-200（100,395 行、11.2MB JSON）**小 3.3 倍**，且 0 漏。
+  3. `d624/ev` K=60 保持。
+
+### 15.3b 与 5c41 的 cache/fund 缺口的关系（分工，不重叠）
+- 5c41 同口发现的是 **cache/fund 整组没有前缀/尾窗**（只记整文件 sha，810f daemon 每天重建 → 分不清追加与改可见行）；
+  那是「**完全没有尾窗**」。
+- 我这条是 `extra:` 五组**有尾窗，但尾窗按扁平 key 切、盖不住读集**（多股票同文件 + 首发判据读集）。
+- 两处都是 `signal_inputs` **只报事实**通道；谁修都在 b823 的 `snapshot_day.py` 里，我只提供可复算诊断与实测 K 值。
+
+### 15.4 边界
+- 新增 `code/extra_tail_coverage_audit.py`（只读诊断，我的文件）；产出 `data/diag/extra_tail_coverage_20270102T0421Z.json`（data/ gitignore）。
+- **没改 b823 的 snapshot_day.py / drift_check.py / 测试**；没有写任何生产数据、快照、标签、预注册；未读 evaluations。
+- 162 tests OK（b823 83bcbee 基线）；prereg 两条 sha OK；`snapshot_day.py --all --verify-only` 两日 52/52 OK；scheduler PID 73 在；`last_settled_asof=2026-12-31`（本口无新交易日）。
+- 本口顺手复跑 `tail_coverage_audit.py` 验收：`miss_rows_union={}`（§14 修法在 83bcbee 生效）、`miss_rows_tail9` 仍 1154/46。
+
+—— 元工 be32，2027-01-02T04:22Z
