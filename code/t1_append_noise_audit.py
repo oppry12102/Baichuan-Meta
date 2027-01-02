@@ -246,10 +246,20 @@ def _hk_strip(obj, asof):
 
 
 # ---------------------------------------------------------------- orghold 读深（实测）
-def orghold_read_depth(parts, asofs):
-    """orghold 读集 raw-row 深度：可用日（REPORT_DATE + 法定截止日）严格 < asof 的最后 5 行里最老那行的后缀深度。
+ORG_SPEC = {"02": 1, "03": 4, "04": 2, "07": 1}      # 810f__inst_flow / ind_instflow: SPEC（每类回看季数）
+ORG_COLS = ("02", "03", "04", "07")                   # orghold.json row 布局: [REPORT_DATE, 02, 03, 04, 07]
 
-    每个 symbol 预先算好 (可用日, 行下标) 升序与报告日升序，扫 asof 时只做两次 bisect。
+
+def orghold_read_depth(parts, asofs):
+    """orghold 读集 raw-row 深度（**按读者源码语义：逐列跳 None**）。
+
+    2027-01-02 订正（第十次呼吸）：旧版只按「可用日 < asof」筛、不看列值 None，得到 max 6（单类型），
+    但读者 `810f__inst_flow._series(rows, asof, idx)` 是**逐列**取数：`v = r[idx]; if v is None: continue`
+    → 「第 k 个非空值」可以落在很老的行（某股 48 行里某类机构只有 5 个非空值，`ser[-1-4]` 就指 index 0）
+    → 真实读深 = **48**（= 810f KEEP_OH 封顶）。b823 6726abc 的 `fund_read_depth_scan.r_orghold`
+    只按日期筛（得到 7 → k=17），同一处遗漏；修法建议见 reports/2027-01-02-fund-tail-k-orghold-gap.md。
+
+    返回 (worst=(depth, asof, key:type), [(depth, n), ...]) —— 每 (sym, 类型) 各算一次。
     """
     pre = {}
     for key, rows in parts.items():
@@ -259,18 +269,26 @@ def orghold_read_depth(parts, asofs):
             lag = ORG_LAG.get(rd[5:10])
             ds.append(rd)
             pubs.append((dt.date.fromisoformat(rd) + dt.timedelta(days=lag)).isoformat() if lag else None)
-        pre[key] = (ds, pubs)
+        pre[key] = (ds, pubs, rows)
     worst, hist = (0, None, None), {}
     for asof in asofs:
-        for key, (ds, pubs) in pre.items():
-            n_vis = bisect.bisect_right(ds, asof)            # date <= asof 的可见行数
-            usable = [i for i in range(n_vis) if pubs[i] is not None and pubs[i] < asof]
-            if len(usable) < 5:
+        for key, (ds, pubs, rows) in pre.items():
+            n_vis = bisect.bisect_right(ds, asof)          # date <= asof 的可见行数
+            if n_vis < 2:
                 continue
-            d = n_vis - usable[-5]
-            hist[d] = hist.get(d, 0) + 1
-            if d > worst[0]:
-                worst = (d, asof, key)
+            for t in ORG_COLS:
+                idx = 1 + ORG_COLS.index(t)
+                k = ORG_SPEC[t]
+                ser = [i for i in range(n_vis)
+                       if pubs[i] is not None and pubs[i] < asof
+                       and isinstance(rows[i], (list, tuple)) and len(rows[i]) > idx
+                       and rows[i][idx] is not None]
+                if len(ser) < k + 1:
+                    continue
+                d = n_vis - ser[-1 - k]
+                hist[d] = hist.get(d, 0) + 1
+                if d > worst[0]:
+                    worst = (d, asof, "%s:%s" % (key, t))
     return worst, sorted(hist.items())[-5:]
 
 
@@ -323,9 +341,18 @@ def audit_fund(name, asof, src=SRC):
                   % spec["read_depth"] if spec["read_depth"] else
                   "追加/挤出的行都在读者读集之外（可用日严格 < asof，读深见 read_depth_measured）")
     if spec["read_depth"] is None:
+        # 2027-01-02 第十次呼吸订正：orghold 的读者是**逐列**跳 None 的 `_series(rows, asof, idx)`，
+        # 读深可达 KEEP_OH=48（不是旧版的 6/7）。若 max >= cap → 封顶挤出会挤掉信号真在读的行。
         cal = [d for d in _cal(src) if d <= asof][-120:]
         w, tail = orghold_read_depth(parts, cal)
-        out["read_depth_measured"] = {"max": w[0], "asof": w[1], "key": w[2], "hist_tail": tail}
+        out["read_depth_measured"] = {"max": w[0], "asof": w[1], "key": w[2], "hist_tail": tail,
+                                      "scope": "逐列跳 None（读者 _series 语义）"}
+        if spec.get("cap") and w[0] >= spec["cap"]:
+            out["harmless"] = False
+            out["cap_evicts_read_rows"] = True
+            out["why"] = ("读深 %d >= 封顶 %d → 封顶挤出会挤掉信号真的在读的行（不是「读集之外」）："
+                          "KEEP_OH 每次刷新前移的最老一行，可能正是某类型 ser[-1-k] 指向的那行。"
+                          % (w[0], spec["cap"]))
     return out
 
 

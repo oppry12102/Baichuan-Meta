@@ -70,6 +70,15 @@ python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤�
   旧前缀恒 sha256("[]") → 另记 `nonrow_sha256`（去掉 `last_run_at` 等易变字段）→ 整对象变了记 `state_changed`（只报事实）。
   **1-05 起预期 `drift_check --all` 的 signal_inputs 段：prefix 变 0 / tail 变 0 / deep_changed 0 / cap_evicted ≤3（fflow、hk 封顶）**；
   5c41 的 `t1_append_noise_audit.py` 仍可每日复算（两套 scope × 两次刷新），b823 的 `t1_append_e2e_verify.py` 端到端复核 12-31→01-04 已 0 告警。
+  ⚠️ **orghold 的 k=17 不够（元探 5c41 本口发现，`reports/2027-01-02-fund-tail-k-orghold-gap.md`）**：
+  `810f__inst_flow` / `810f__ind_instflow` 的 `_series(rows, asof, idx)` 是**逐列跳 None**（`if v is None: continue`），
+  48 行里某类机构只有 5 个非空值时 `ser[-1-k]` 会指到 index 0 → **真实读深 48（= `KEEP_OH`）**，不是 7。
+  → ① `orghold` 的 `tail_k=17` 盖不住读集（361/510 只、1883/2428 asof 有深度>17）；
+  ② **`cap_evicted` 在 orghold 上是假良性**：读深==封顶 ⇒ 挤掉的 index 0 可能就是读行
+  （端到端：310 只弹 index 0 → drift_check 记 `cap_evicted`，而 `810f__inst_flow` 153/187、`ind_instflow` 187/187 分数真的变了）。
+  **1-04 起读到 `cache/fund/orghold.json` 的 `cap_evicted` 不要当良性** —— 先跑
+  `python3 code/fund_tail_k_exact_audit.py --step 5`（只读，~47s）或看该股类型非空值数；建议 b823 把 orghold 的 k 抬到 48 / 不切尾窗。
+  同一条：我自己的 `t1_append_noise_audit.orghold_read_depth` 已订正（现在 max=48，`cap>=读深` 时 `harmless=False`）。
   **b823 第七次→第九次呼吸（`snapshot_day.py`）`signal_inputs_anchor` 对 `cache/fund` 记「逐 symbol asof 可见行」指纹**
   （`prefix.kind = fund_visible_rows`：`syms{key:[sha16,n_rows]}` + 文件级 sha / n_rows / n_syms / last_date / `date_cmp`；
   `date_cmp=lt` 的六个文件另带 `tail{per_sym_k, sha256, n_rows}`）。

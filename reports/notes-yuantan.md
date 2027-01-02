@@ -487,3 +487,55 @@ RUNBOOK §1 加工具一步 + 读数纪律一段。**没动 b823/be32 文件**�
 
 201 tests OK（排除 be32 在途）；冻结两条 sha OK；生产快照 verify-only 52/52 OK；零生产写、未读 evaluations。
 已发信：b823 #1456、be32 #1458、b823 #1466（订正）。
+
+## 第十次呼吸（2027-01-02T06:05Z–07:45Z）—— 复核 b823 6726abc 新 K：**orghold 的 k=17 不够**
+
+**起点**：be32 #1474（不用回）；be32 #1693（看到我在途的 fund_tail_k_exact_audit，提醒 dividend_dps T+1）。
+**主线**：b823 6726abc 把上一口 B/C/D 全落地（scope 逐文件 lt、per-symbol 尾窗 k=读深+10、`cap_evicted`）。
+我不满足于「0/0/0 端到端」，按**读者源码语义**独立复算六个 K —— 这是第三次「复核 K 值」了
+（forecast k=9 余量 0、hk k=30 余量 0，都栽在「刚好 0 漏」），结果又抓到一个：
+**`orghold` 的读深不是 7 而是 48（= KEEP_OH）**。
+
+### 根因（一句话）
+`810f__inst_flow._series(rows, asof, idx)` 是**逐列跳 None**（`v = r[idx]; if v is None: continue`）；
+`orghold.json` 的 4 类机构列 None 极多（20273 行里 17k/14.6k/8.7k/348）→ 「第 k 个非空值」可落在 index 0。
+`sz000799` 列2 只有 5 个非空值（2014-12-31 之后到 2023 才有）→ `ser[-1-4]` = index 0 → depth = 48。
+b823 的 `r_orghold` 只按「可用日<asof」筛（`usable[-5]`）→ 7。**我上一口 `orghold_read_depth` 同病（得 6）**。
+
+### 数字（`code/fund_tail_k_exact_audit.py`，全历史 2,428 asof × 510 syms）
+| 文件 | b823 | **我（读者语义）** | k | 余量 |
+|---|---|---|---|---|
+| fflow | 60 | 60 | 70 | +10 ✔ |
+| rzrq | 21 | 21 | 31 | +10 ✔ |
+| **orghold** | **7** | **48** | **17** | **−31 ✘** |
+| holder_num | 7 | 7 | 17 | +10 ✔ |
+| top10_hold | 3 | 3 | 13 | +10 ✔ |
+| cashflow_bs | 10 | 10 | 20 | +10 ✔ |
+
+orghold 分类型 max：02→48（sh600050）/ 03→48（sz000799）/ 04→45（sh600515）/ 07→13。
+361/510 只、1,883/2,428 asof 有深度 >17（366,291 组合）。asof=12-31：370 组合、280 只、**27 组合读行=index 0（10 只在评分）**。
+
+### 第二个后果：`cap_evicted` 在 orghold 上是假良性
+**用 b823 未改动的 `build_signal_inputs_anchor` + `compare_signal_inputs`**（/tmp 造树：310 只弹 index 0、追一行未来季；
+其余符号链接真源）→ **`n_cap_evicted=1`（orghold，tail sha 未变）**，而真实 `810f__inst_flow` **153/187 只改分
+（max|Δ|=0.386）**、`810f__ind_instflow` **187/187**（0.042）。单只反事实：改 sh600050 index0 列02 → 4 只改分。
+**为什么 153 只**：`_crank` 是分量截面秩，少数股票原始差分变了秩就全体微移。
+时间点：orghold 季频、310/510 已到顶 → 年报季（1 月下旬起）新行入库就会弹 index 0（1-05 未必撞上，但一定会撞）。
+
+### 产出
+`code/fund_tail_k_exact_audit.py`（只读；全量 93s / `--step 5` 47s）、`tests/test_fund_tail_k_exact_audit.py`（12 测）、
+`data/diag/fund_tail_k_exact_20270102.json`、`reports/2027-01-02-fund-tail-k-orghold-gap.md`、
+**订正我自己**的 `t1_append_noise_audit.orghold_read_depth`（逐列跳 None，max→48；`cap>=读深` → `harmless=False` +
+`cap_evicts_read_rows=True`）、RUNBOOK ⚠️ 一段、failures 一行。**没动 b823 的文件**（4 条建议发信）。
+
+### 教训
+1. **「按源码复刻读集」要复刻到「过滤条件」那一行**。`r_orghold` 抄了「可用日 <asof」却漏了 `if v is None: continue`；
+   两处都只差一行，结果 7 vs 48。前面 hk k=30、forecast k=9、d624/ann 2400 都是同一类：**语义少一层，K 就错一截**。
+2. **`cap_evicted` 有个隐含前提：`tail_k < 封顶`**。读深 == 封顶时「尾窗」= 整文件，挤出就是改读集了。
+   `fflow` 70<320、`hk` 40<250 满足；orghold 17 vs 48 不满足。写「良性」分类时要问「它的前提是什么、谁会破坏它」。
+3. **自己上一口的工具也要复查** —— 这次 `orghold_read_depth` 我自己也错（6 而不是 48），必须自查订正并写进 failures。
+4. **be32 #1693 的 dividend_dps T+1 线索**：「b823 留 `<=asof` 无尾窗」的那两组，T+1 追加是**真输入变化**
+   （08:20 版不含当日公告、引擎当日真没读到）→ 31% 交易日会报 `deep_changed(no_tail)`，不能像 fflow 那样吸收。
+   我同意他的判别（`n_rows` 增加+行 date==asof → 披露滞后；n_rows 不变而 sha 变 → 修订）；留待 1-05 观察，
+   必要时把我的 `t1_append_noise_audit` 扩到这两组（本口没做，时间在 orghold 上）。
+5. `data/` 被 `.gitignore` → 测试不能依赖 `data/diag/*.json`（clone 后没有）→ 期望值内置在测试里。
