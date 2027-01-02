@@ -52,6 +52,11 @@ python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤�
 
 **读数纪律**：
 - `drift=YES` 不等于「数据漂移」——可能只是 signal.py 换版/文字补注；先看 `触发：` 行 + `last_fingerprint` + `code_sha_changed` 的 `scores_changed`。
+- `bar_events`（2027-01-02 第十二次呼吸修订）：净 close 变化只用**带 previous_close+close 的事件**首尾比较；
+  `protected_official` 96 / `fill` 18 / 旧 `source_change` 300 不带值 → 若它们收尾一格，旧写法会把真实净变化静默吞掉
+  （实况 91 格、1 格真被吞）。`cells_valueless_tail=N（其中 M 格会被旧写法吞掉）` 报嘴子规模。
+  判定仍严格 `c0!=c1`；`[同值容差内]` 尾注 = 上游 `_same_bar_value` 会视作同值（绝对 1e-3 / 相对 1e-7）的格
+  （`n_net_close_changed_relevant_subtol`）——照旧计入 relevant，读时知道它多半是舍入差不是真改值。
 - `signal_inputs` 段**只报事实、不进 drift 判定**。三个计数器：`n_tail_changed`（信号读集变了 = 会让已 settle 日改分）/ `n_prefix_sliding_only`（纯窗口滑动）/ `n_prefix_deep_changed`（尾窗之下的历史被改）。
   `n_tail_changed` 对一个文件有两种来路：**读行被改写**（`n_rows` 不变）或 **读行被挤出窗口**（`n_rows` 减少；summarise 会打「注意 cache/fundamentals」一行）。两者都该看，别把后者当无害。
   尾窗口径（b823 1b67a97 → **第十一次呼吸 2027-01-02 改**，见 `reports/2027-01-02-limit50-tail-scope.md`）：

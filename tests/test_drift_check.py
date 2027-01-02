@@ -426,6 +426,11 @@ class DriftCheckTests(unittest.TestCase):
         self.assertIn("drift=YES", p.stdout)
 
 
+def summarise_of(res):
+    from code.drift_check import summarise
+    return summarise(res)
+
+
 class BarEventsTests(unittest.TestCase):
     """2027-01-02 a94c mail#783 口径：按 at 时间戳筛，同值换源不算漂移，只认净 close 变化。"""
 
@@ -506,6 +511,64 @@ class BarEventsTests(unittest.TestCase):
         res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
         self.assertEqual(res["bar_events"]["n_net_close_changed"], 1)
         self.assertEqual(res["bar_events"]["n_net_close_changed_relevant"], 0)
+        self.assertFalse(res["drift"])
+
+    def test_valueless_tail_event_does_not_mask_real_change(self):
+        """2027-01-02 第十二次呼吸：protected_official/fill/无 close 的 source_change 落在格末
+        不能吞掉前面真改值的净变化（旧写法 evs[-1].close=None → 整格跳过）。"""
+        self._events([
+            {"at": "2027-01-05T03:00:00+08:00", "day": self.asof, "symbol": "s1",
+             "kind": "source_change", "previous_close": 10.0, "close": 10.5},
+            {"at": "2027-01-05T16:25:00+08:00", "day": self.asof, "symbol": "s1",
+             "kind": "protected_official", "reason": "local_official_kept_daily_sources_missing"},
+        ])
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        be = res["bar_events"]
+        self.assertEqual(be["n_net_close_changed"], 1)
+        self.assertEqual(be["n_net_close_changed_relevant"], 1)
+        self.assertEqual(be["n_cells_valueless_tail"], 1)
+        self.assertEqual(be["n_masked_by_valueless_tail"], 1)
+        self.assertAlmostEqual(be["max_abs_rel_relevant"], 0.05, places=9)
+        self.assertTrue(res["drift"])
+
+    def test_valueless_head_event_does_not_hide_previous_close(self):
+        """格首是不带值的源事件（protected_official 先到、source_change 后到）→ 仍能算净变化。"""
+        self._events([
+            {"at": "2027-01-05T03:00:00+08:00", "day": self.asof, "symbol": "s1",
+             "kind": "protected_official", "reason": "local_official_kept_daily_sources_missing"},
+            {"at": "2027-01-05T04:00:00+08:00", "day": self.asof, "symbol": "s1",
+             "kind": "source_change", "previous_close": 10.0, "close": 10.5},
+        ])
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertEqual(res["bar_events"]["n_net_close_changed"], 1)
+        self.assertTrue(res["drift"])
+
+    def test_within_tolerance_change_is_tagged_but_still_counted(self):
+        """同值容差（绝对 1e-3 / 相对 1e-7）内的净变化：照旧计入 relevant（保守、不改已落盘口径），
+        但带 within_tol 标记 + n_net_close_changed_relevant_subtol 计数，读数时不当真改值。"""
+        self._events([{"at": "2027-01-05T03:00:00+08:00", "day": self.asof, "symbol": "s1",
+                       "kind": "source_change", "previous_close": 3950.52, "close": 3950.5201}])
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        be = res["bar_events"]
+        self.assertEqual(be["n_net_close_changed_relevant"], 1)
+        self.assertEqual(be["n_net_close_changed_relevant_subtol"], 1)
+        self.assertTrue(be["net_close_changed_relevant"][0]["within_tol"])
+        self.assertIn("同值容差内", summarise_of(res))
+
+    def test_change_beyond_tolerance_not_tagged(self):
+        self._events([{"at": "2027-01-05T03:00:00+08:00", "day": self.asof, "symbol": "s1",
+                       "kind": "source_change", "previous_close": 10.0, "close": 10.01}])
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertEqual(res["bar_events"]["n_net_close_changed_relevant"], 1)
+        self.assertEqual(res["bar_events"]["n_net_close_changed_relevant_subtol"], 0)
+        self.assertFalse(res["bar_events"]["net_close_changed_relevant"][0]["within_tol"])
+
+    def test_valueless_only_cell_is_not_a_change(self):
+        self._events([{"at": "2027-01-05T03:00:00+08:00", "day": self.asof, "symbol": "s1",
+                       "kind": "protected_official"}])
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertEqual(res["bar_events"]["n_net_close_changed"], 0)
+        self.assertEqual(res["bar_events"]["n_cells_valueless_tail"], 1)
         self.assertFalse(res["drift"])
 
 

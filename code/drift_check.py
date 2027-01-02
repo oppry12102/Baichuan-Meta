@@ -323,12 +323,34 @@ def _parse_at(s):
         return None
 
 
+# 同值容差镜像（唯一事实来源：stock-live src/market.py::_same_bar_value @ 8e63b8a，2027-01-02）：
+# 绝对底 1e-3，绝对容差不是相对（e62e #5664）。a94c mail#783 的口径是「同值换源不算漂移」；
+# 上游 8e63b8a 起就用这个判据分 same_value_source_change / source_change，本文件镜像它来判
+# 「这一格 close 到底算不算变了」——事件账里 8e63b8a 之前写下的 source_change 有 470 条是
+# 指数 4 位小数舍入差（rel ~1e-7），按严格 != 会被当成净变化（12-30 快照 relevant 1 格 = 2.53e-8）。
+# 只影响漂移判定里的计数归类；`net_close_changed` 明细仍逐格给出（带 within_tol 标记）。
+BAR_SAME_ABS_FLOOR = 1e-3
+BAR_SAME_REL = 1e-7
+
+
+def _bar_same_value(a, b):
+    try:
+        a, b = float(a), float(b)
+    except (TypeError, ValueError):
+        return a == b
+    return abs(a - b) <= max(BAR_SAME_ABS_FLOOR, BAR_SAME_REL * max(abs(a), abs(b)))
+
+
 def compare_bar_events(snap_dir, src, asof):
     """cache/bars 源事件审计（2027-01-02 按 a94c mail#783 口径）：
     * 只按事件 `at` 时间戳筛「快照之后」，不按行序/日期前缀；
     * kind=source_upgrade 的 tail_day_source_preferred_upgrade / same_value_source_change
       只换 src 元数据、close/volume 同值 → **不算漂移**；
     * 只认 (day, symbol) 的 **净** close 变化（同一格多次事件首尾比较，改回去不算）；
+      净变化只用**带 previous_close+close 的事件**（value-carrying）首尾比较：
+      `protected_official` / `fill` / 早期无 close 的 `source_change` 不带值，若它们落在格子末位，
+      旧写法（evs[-1].close）会把真实净变化静默吞掉 → 2027-01-02 第十二次呼吸改；
+      `n_cells_valueless_tail` / `n_masked_by_valueless_tail` 报这个口子的规模（只报事实）；
     * 只对 day >= asof（快照日及之后 = 我们自己会用的日子）的净变化计入 drift。
     """
     sp = os.path.join(snap_dir, "meta.json")
@@ -361,21 +383,52 @@ def compare_bar_events(snap_dir, src, asof):
     for r in after:
         cells.setdefault((str(r.get("day")), str(r.get("symbol"))), []).append(r)
     net = []
+    n_valueless_tail = n_masked = 0
     for (day, sym), evs in sorted(cells.items()):
         evs.sort(key=lambda r: str(r.get("at")))
-        c0, c1 = evs[0].get("previous_close"), evs[-1].get("close")
+        # 2027-01-02（第十二次呼吸）：净 close 变化必须用**带 close 字段的事件**算。
+        # protected_official / fill / 早期无 close 的 source_change 都不带 previous_close+close；
+        # 旧写法拿 evs[0].previous_close / evs[-1].close，这类事件一旦落在格子的**末位**
+        # （如快照后先 source_change 改值、次日 ensure_bars 又追一条 protected_official），
+        # 真实净变化会被静默吞掉（合成复现：10.0→10.5 + 尾随 protected_official → n_net=0）。
+        ve = [e for e in evs if e.get("previous_close") is not None and e.get("close") is not None]
+        if evs[-1].get("close") is None:
+            n_valueless_tail += 1
+        if not ve:
+            continue
+        c0, c1 = ve[0].get("previous_close"), ve[-1].get("close")
+        # 旧写法（evs[0].previous_close, evs[-1].close）会怎样：None → 整格跳过
+        old_pair = (evs[0].get("previous_close"), evs[-1].get("close"))
+        old_missed = (old_pair[0] is None or old_pair[1] is None) and c0 != c1
+        old_diff = (old_pair[0] is not None and old_pair[1] is not None
+                    and (old_pair[0], old_pair[1]) != (c0, c1))
+        if old_missed or old_diff:
+            n_masked += 1
         if c0 is None or c1 is None or c0 == c1:
             continue
         rel = abs(c1 / c0 - 1.0) if c0 else None
+        within_tol = _bar_same_value(c0, c1)
         net.append({"day": day, "symbol": sym, "n_events": len(evs),
+                    "n_value_events": len(ve),
                     "close_from": c0, "close_to": c1,
-                    "abs_rel": rel, "on_or_after_asof": day >= asof})
+                    "abs_rel": rel, "within_tol": within_tol,
+                    "on_or_after_asof": day >= asof})
+    # 判定仍按**严格**不等（保守：任何净 close 变化都进 relevant，与 2027-01-02 已落盘的
+    # 漂移账/notes §14 口径一致）；within_tol 只作读数分级（同值换源的那类 1e-7 级舍入差
+    # 标出来，别把 2.5e-8 当成真改值，也别把真改值当成噪声）。
     relevant = [x for x in net if x["on_or_after_asof"]]
+    sub_tol = [x for x in relevant if x["within_tol"]]
     return {"available": True, "snapshot_created_at_utc": created,
             "n_events": len(rows), "n_events_after_snapshot": len(after),
             "kinds_after": kinds, "n_net_close_changed": len(net),
             "net_close_changed": net, "n_net_close_changed_relevant": len(relevant),
             "net_close_changed_relevant": relevant,
+            "n_net_close_changed_relevant_subtol": len(sub_tol),
+            "net_close_changed_relevant_subtol": sub_tol,
+            "n_cells_valueless_tail": n_valueless_tail,
+            "n_masked_by_valueless_tail": n_masked,
+            "same_value_tol": {"abs_floor": BAR_SAME_ABS_FLOOR, "rel": BAR_SAME_REL,
+                               "source": "stock-live src/market.py::_same_bar_value @ 8e63b8a"},
             "max_abs_rel_relevant": max((x["abs_rel"] or 0.0 for x in relevant), default=0.0)}
 
 
@@ -748,10 +801,15 @@ def summarise(res):
     if b.get("available"):
         lines.append(f"  bar_events: after_snapshot={b['n_events_after_snapshot']} "
                      f"kinds={b['kinds_after']} net_close_changed={b['n_net_close_changed']} "
-                     f"relevant(day>=asof)={b['n_net_close_changed_relevant']}")
+                     f"relevant(day>=asof)={b['n_net_close_changed_relevant']}"
+                     + (f" cells_valueless_tail={b['n_cells_valueless_tail']}"
+                        f"（其中 {b['n_masked_by_valueless_tail']} 格是按旧写法会被静默吞掉的净变化）"
+                        if b.get("n_cells_valueless_tail") else ""))
         for x in b["net_close_changed_relevant"]:
+            tag = "  [同值容差内: 绝对值≤1e-3 或相对≤1e-7 → 上游 _same_bar_value 视作同值]" \
+                if x.get("within_tol") else ""
             lines.append(f"    {x['day']} {x['symbol']}: {x['close_from']}→{x['close_to']} "
-                         f"rel={x['abs_rel']:.3g}")
+                         f"rel={x['abs_rel']:.3g}{tag}")
     return "\n".join(lines)
 
 

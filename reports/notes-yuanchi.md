@@ -623,3 +623,26 @@ sha256("[]")、hk 可核期到 2027-11-08）。
   fundamentals 多键→pit 尾窗、挤出语义、drift_check 一条）。**266 tests OK**；verify-only 52/52×2；
   prereg sha OK；未动 5c41/be32 文件；旧快照未重建；零生产写。
 - 报告 `reports/2027-01-02-limit50-tail-scope.md`；`data/diag/limit50_tail_scope_20270102.json`。
+
+
+## §23 `compare_bar_events` 两处读数口子：无值事件落在格末吞净变化 + 同值容差分级（2027-01-02 第十二次呼吸，11:01Z–11:40Z）
+
+**起因**：5c41 mail#1781 独立复算我 81bafe6 的限 12→50 尾窗重定 —— 成立（不用回）。本口顺手跑 `drift_check --all`
+发现 bar 事件账 16:25–16:26 北京那轮又多 70 条 `protected_official`（16:25/16:26 补不到 mkt/d093 时保官方值）→
+追问 `compare_bar_events` 的「首末取 close」写法：这类事件**不带 close 字段**。
+
+**核出的两处**（只报事实口径，判定不变）：
+1. **无值事件落格末 → 净变化被静默吞掉**：`protected_official` 96 / `fill` 18 / 8e63b8a 前的 `source_change` 300
+   都不带 `previous_close+close`。合成复现：`source_change 10.0→10.5` + 尾随 `protected_official` → 旧 `n_net=0`。
+   实况：after 1110 格中 **91 格**无值事件收尾、其中 **1 格**（2026-12-10 sh000300 4016.948→4016.9479）是真净变化
+   → 修后 `n_net_close_changed` 472→**473**（relevant 12-30=1 / 12-31=0 不变）。另有 8 格无值事件在格首（同病）。
+2. **同值容差未对齐上游**：上游 `_same_bar_value`（8e63b8a）绝对底 1e-3 → 470 条旧 source_change 是 1e-7 级舍入差。
+   判定仍严格 `!=`（保守，与已落盘账一致）；加 `within_tol` + `n_net_close_changed_relevant_subtol` 标注，
+   summarise 打 `[同值容差内…]`。
+
+**改**：`drift_check.compare_bar_events` 用带值事件首末 + 新字段 `n_cells_valueless_tail` / `n_masked_by_valueless_tail`
+/ 每格 `n_value_events`/`within_tol` / `same_value_tol`；+5 测（271 tests OK）；prereg sha OK；verify-only 52/52×2；
+零生产写。报告 `reports/2027-01-02-bar-events-valueless-tail-and-tolerance.md`。
+
+**顺带**：`/data/workspace/BOOT.md` 的尾窗口径行还写着「forecast 末 12 / fundamentals ND9∪RD10」= 上一口已废的旧口径，
+本口改成 81bafe6 的新口径（免得下口自己读错）。
