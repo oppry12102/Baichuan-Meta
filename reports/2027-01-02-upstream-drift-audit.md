@@ -239,8 +239,9 @@ sha 恰为 `6cc56c3e5cfa3f04…`（第 2 轮）→ **第 3 轮对 weights 的全
    （`top_n/params/weighting/target_exposure/max_single_target/horizon_days/timeout_s/mem_mb/allow_network/engine_cfg`）。
    `compare_registry` 增报该字段变化（键的有无也算变：「写回 null」与「不写」在平台指纹里不等价，我按新算法实测 fp 不同）；
    纯文字补注（thesis/caveats/evidence）**不算**。12-31 实测 0 路。
-4. **信号直读磁盘输入的锚点 `signal_inputs_anchor.json`**（新，§9.2 的直接教训）：池里至少 16 路信号在 `factor(ctx)` 里**绕过 ctx 直接 open()**
-   `cache/val`、`cache/forecast`、`cache/fund`、`d624`、`signals/*/local_state`。快照新增该文件：
+4. **信号直读磁盘输入的锚点 `signal_inputs_anchor.json`**（新，§9.2 的直接教训）：现役池里 **21 路**信号在 `factor(ctx)`/模块级**直接 open()** 文件（grep `open(`：`2361` `2ea3` `3f5d__fc_surprise` `4741`×2 `810f`×8 `bb4b__payout_ratio`
+   `cc80__dy` `cc80__earnings_quality` `cc80__shares_change` `e62e__ah_premium_chg`），其中 **3 路**直读 `cache/val`（`2361__liqmom_signal` `c183__ep_value`
+   `cc80__shares_change`），其余读 `cache/forecast`/`cache/fund`/`d624`/`signals/*/local_state`/联网。快照新增该文件：
    `cache/{val,forecast,fund}` 每个文件的整文件 sha256+size+mtime_ns，并对 val/forecast 另记**点时前缀 sha256**
    （只哈希 `date<=asof` 的行：例行 16:05 追加新行不改前缀，**追溯改历史行才改**）；fund 异构只记整文件；未覆盖项如实列在 `not_covered`。
    `drift_check` 增 `signal_inputs` 段：**只报事实、不进 drift 判定**（`n_prefix_changed` / `n_file_changed` / 现缺 / 新增）。

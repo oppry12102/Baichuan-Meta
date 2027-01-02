@@ -99,7 +99,7 @@ python3 code/labels.py --all --h 20
   `compare_registry` 另报 `meta_behavior_changed`（`top_n/params/weighting/target_exposure/max_single_target/horizon_days/
   timeout_s/mem_mb/allow_network/engine_cfg`；键的有无也算变，「写回 null」与「不写」在平台指纹里不等价）。
   纯文字补注（thesis/caveats/evidence）**不算**身份变化，也不触发平台重算。
-- **信号绕过 ctx 直读的磁盘输入（2027-01-02 元尺补）**：池里至少 16 路信号在 `factor(ctx)` 里直接 `open()`
+- **信号绕过 ctx 直读的磁盘输入（2027-01-02 元尺补）**：现役池里 21 路信号在 `factor(ctx)`/模块级直接 `open()` 文件（其中 3 路直读 `cache/val`）
   `cache/val`、`cache/forecast`、`cache/fund`、`d624`、`signals/*/local_state`。上游追溯修订这些文件**不会**改 registry / signal.py sha /
   meta 行为字段，却会在下一次重算里改分（实测 `cache/val/sh688072.json` 的 12-30 行 `total_shares` 292,173,270→296,942,120，
   4 路读 val 的信号在 3 只股票上改分，对 P1 的 `c` 贡献 +1.416e-05）。
