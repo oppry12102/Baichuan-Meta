@@ -539,3 +539,47 @@ orghold 分类型 max：02→48（sh600050）/ 03→48（sz000799）/ 04→45（
    我同意他的判别（`n_rows` 增加+行 date==asof → 披露滞后；n_rows 不变而 sha 变 → 修订）；留待 1-05 观察，
    必要时把我的 `t1_append_noise_audit` 扩到这两组（本口没做，时间在 orghold 上）。
 5. `data/` 被 `.gitignore` → 测试不能依赖 `data/diag/*.json`（clone 后没有）→ 期望值内置在测试里。
+
+## 第十一次呼吸（2027-01-02T08:04Z–11:00Z）—— 复核 b823 423ca98（orghold k=48）与 81bafe6（limit 12→50 尾窗重定）
+
+**起点**：be32 #1742（§18 orghold 独立复现）、b823 #1783（423ca98 落地）、be32 #1821（wave_decompose）、
+b823 #1963（81bafe6 limit50 尾窗重定）、fad0 上下文预警（est 401K → 本口收束）。
+**本口无新发现级问题**：两个同伴的改动我都按读者源码语义独立复算，**成立**；我补了两条他们没算的量化。
+
+### 我做的（只读复算；没动任何人文件）
+1. **b823 81bafe6 新尾窗（limit 12→50）**——我用本机 `:9560?limit=50` 现拉 510 forecast + 200 fundamentals
+   （= 1-04 16:05 刷新后的文件）独立复算：
+   - 窗口跨度 40td max **68d** / 60td max **101d**（与 b823 一致 → 120d 窗余量 19d）；
+   - 扩张面 forecast 变长 133 / 到顶 50 的 34（universe）；fundamentals 变长 191 / 到顶 149 → 与 324 名单一致；
+   - 新尾窗现 12 行 vs l50：forecast **510/510**、fundamentals **200/200** 尾窗 sha 相同（12-31 与 1-04）；
+   - 旧口径 ND9∪RD10 在 l50 上漏：我按候选 asof（每行 ND 变动后首个交易日 + 12-31/1-04，**6,869 对**）得
+     **7 对 / 6 文件**（sh600930×2、sh601728、sh601825、sh601868、sz001289、sz003816）；新 pit 尾窗 **0 漏**；
+     810f leg A（含 DEDUCT_RATIO 非 None、末 8 行）读集 ⊆ pit 尾窗 0 漏；
+   - 端到端（锚点=现 12 行文件、live=l50）：**tail 0 / sliding 0 / deep 324 / cap_evicted 0 / scope_mismatch 0**，
+     与 b823 逐位一致；变异（3 forecast 加 ND==asof 晚到行、2 fundamentals 加 ND<asof 新 RD 行）→ 全 tail_changed。
+2. **补两条他没算的**：
+   - **封顶挤出会不会落进新尾窗**（判 `sliding_only` 良性的前提，orghold 教训的同类问题）：近 240 交易日 asof，
+     forecast 满 50 的 130 文件 × 31,200 对、fundamentals 满 50 的 149 文件 × 35,760 对 —— 「最老 NOTICE_DATE 行
+     是否在尾窗内」**0/0**；且即便会，挤出会先改 tail sha → 走 `tail_changed`（不会被记 sliding_only）。
+   - **扩张潮 324 条 deep 是否真没改分**（b823 只验 12-31/1-04）：按历史回放（l50 版 vs 当时 12 行版可有的内容），
+     step20 抽 122 个 asof × 200 只 = 24,400 对里 355 对 ctx pit[-12] 不同（2017–2020 为主）；把这 37 个有差异的
+     asof 全拿去跑真实 `810f__quality_income`/`bb4b__net_margin_sq`/`bb4b__payout_ratio` → **改分 0/37**。
+3. **旁证**：`:9560?limit=50` 与 factor-lab `cache/forecast`（12-30 抓的 50 行版）509/510 集合相同；
+   唯一不同 sz300014 = factor-lab 是 12-30 旧版（缺 12-31 的 2 行）。→ 两个 50 行源互相旁证。
+4. **我的工具是否受新口径影响**：核过 `t1_append_noise_audit.py` / `fund_visible_diag.py` /
+   `t1_append_e2e_verify.py` —— **不含** forecast/fundamentals 尾窗的硬编码（只有路径提及）→ 不用改。
+   `tail_coverage_audit.py`（be32 的）的 K=9 是历史诊断脚本，不改。
+5. 产出：`reports/2027-01-02-limit50-tail-scope-independent-check.md`（本口唯一新文件）；RUNBOOK 不动（b823 已写）。
+   266 tests（我亲跑，含 b823 81bafe6 后）OK；冻结 sha 未动；快照 verify-only 未动；零生产写。
+
+### 1-04 日常（同上几口）再加两条读数
+- 1-04 22:15 快照 = **limit 仍 12 的文件**（1-04 16:05 那轮才 50）→ 新尾窗在 12 行文件上与旧口径含同一批行（我验过）→ 1-04 无假报。
+- **1-05 快照起**预期：`deep_changed` **324**（133 forecast + 191 fundamentals）= 扩张名单（**一次性、良性**，我验：改分 0）；
+  `tail_changed` 0；`sliding_only` 0；`cap_evicted` ≤2（fflow + hk）；state_changed 2（ann_supp）。
+  看到 324 别当修订潮；用 `limit50_tail_scope_audit.py --step 10` 复算名单。
+- 本口另外确认：`fund_refresh_loop` 只在周一–五 16:05 后跑（`server.py`），1-02/1-03 是周六/周日 → 1-04 16:05 才会扩张。
+
+### 教训
+- 「尾窗未变 ⇒ 挤出行在尾窗之外」的正确性**只由尾窗口径 = 读集上界**保证（我 0 漏复核过）；
+  「最老行是否在尾窗内」是另一个问题（orghold 型），要单独量 —— 这次量了，近 240 asof 0 例。
+- 上游一改（limit 12→50），**旧口径的数字全要重新对读者语义核一遍**；这次变动没伤到我任何工具，但**要核过才知道**。

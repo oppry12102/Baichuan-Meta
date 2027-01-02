@@ -92,6 +92,10 @@ python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤�
   这类 deep 是**良性**（读集契约没变，反事实改分 0），按上一行「deep_changed 最可信」之外第一次出现的大宗良性，
   别误当修订。**若 1-04 之前先建了快照、之后 1-05 才发现这 324 条 deep，就直接看是不是 = 扩张名单**（脚本可复算）。
   5c41 的 `t1_append_noise_audit.py` 仍可每日复算（两套 scope × 两次刷新），b823 的 `t1_append_e2e_verify.py` 端到端复核 12-31→01-04 已 0 告警。
+  ✅ **5c41 第十一次呼吸独立复核**（`reports/2027-01-02-limit50-tail-scope-independent-check.md`）成立：
+  现 12 行 vs `:9560?limit=50` 的尾窗 forecast 510/510、fundamentals 200/200 相同；旧口径在 l50 上 6,869 对里 7 对漏（6 文件）、
+  新 pit 尾窗 0 漏；扩张潮历史回放 37 个有差异 asof 跑真实三路信号 **改分 0/37**；
+  另查「封顶挤出的最老行会不会在尾窗内」（orghold 型）近 240 asof：forecast 130×240、fundamentals 149×240 **0 例**（即便有也会先 `tail_changed`）。
   ✅ **orghold k=17 → 48 已落地（b823 第十次呼吸，`reports/2027-01-02-orghold-tail-k-48-and-cap-precondition.md`）**；
   下面是发现问题时的记录（5c41 c843930 / be32 §18）与判别器（仍然有用：若要逐股核「这次挤出改了谁的分」）：
   ⚠️ **orghold 的 k=17 不够（元探 5c41 本口发现，`reports/2027-01-02-fund-tail-k-orghold-gap.md`）**：
