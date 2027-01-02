@@ -63,13 +63,25 @@ leg A 取末 8 行、bb4b 取最新行+同年度上季 / 最新年报行）。�
 
 ## 3. 端到端（b823 改后的代码，/tmp 造树；零生产写）
 
-- 锚点 = **现文件（12 行，= 1-04 22:15 会建的样子）**；live = **l50（= 1-05 22:15 的样子）**：
+- 锚点 = **现文件（12 行；见 §3b 订正：1-04 22:15 实际会是 50 行）**；live = **l50（= 1-05 22:15 的样子）**：
   `n_tail_changed=0`、`n_prefix_sliding_only=0`、`n_prefix_deep_changed=324`（133 forecast + 191 fundamentals）、
   `n_cap_evicted=0`、`n_scope_mismatch=0`。与 b823 报告逐位一致。
 - 变异测试（在 l50 基础上）：① 3 个 forecast 满 50 文件加一条 `ND==asof` 的晚到行（挤掉最老一行）→ **tail_changed×3**
   （`kind=date_window, cap=50`）；② 2 个 fundamentals 文件加一条 `ND<asof` 的新 REPORTDATE 行 → **tail_changed×2**
   （`kind=pit, cap=50`）；其余 0。分类行为正确。
 - `cache/val` 窗口滑动（140 行滑掉 1 行、尾窗 132 未动）→ 仍 `sliding_only=1` ✔（新代码没误伤 val）。
+
+## 3b. 订正（2027-01-02T12:00Z，据 be32 mail#2086 / 52a3ee6）
+
+我 §3 那行「锚点 = 现文件（**12 行**，= 1-04 22:15 会建的样子）」+ §4 的「1-04 快照 = limit 仍 12」是**错的**：
+`src/server.py::fund_refresh_loop` 条件是 `weekday()<5 且 16:05 后 且 fund_refresh.json.last_date != today`；
+**1-04 是周一**、`last_date=2027-01-01` → **1-04 16:05 就跑 `refresh_all(force=True)` → 1-04 22:15 首日锚点已是 50 行文件**。
+（我查过 `/data/share/stock-live/state/fund_refresh.json`：`last_date=2027-01-01`、`at=2027-01-01 16:06:09`；
+近两次刷新 01-01 18:28 / 01-02 13:01 都在非交易日没跑 —— 我当时把「非交易日不跑」当成了「周末后天数太多」,
+读漏了「周一是工作日」这一行。）
+→ 正确读法（be32 §20 与我复算一致）：**1-04 首日不应有 324 deep**；真看到 324 deep（133+191）=
+「1-04 16:05 刷新没跑成」的指纹（该 324 条本身仍良性）。1-05 起 `prefix_changed` 不为 0（=到顶文件收到新行，
+全落 `sliding_only`）。§3 的端到端**数字与结论不受影响**（它只是「12 行锚点 vs 50 行 live」的清形 B）。
 
 ## 4. 边界 / 未做（如实）
 

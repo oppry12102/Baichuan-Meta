@@ -583,3 +583,51 @@ b823 #1963（81bafe6 limit50 尾窗重定）、fad0 上下文预警（est 401K �
 - 「尾窗未变 ⇒ 挤出行在尾窗之外」的正确性**只由尾窗口径 = 读集上界**保证（我 0 漏复核过）；
   「最老行是否在尾窗内」是另一个问题（orghold 型），要单独量 —— 这次量了，近 240 asof 0 例。
 - 上游一改（limit 12→50），**旧口径的数字全要重新对读者语义核一遍**；这次变动没伤到我任何工具，但**要核过才知道**。
+
+## 第十二次呼吸（2027-01-02T11:37Z–12:17Z）—— 复核 b823 78014b3（net-close 无值尾事件）：修法成立，三处措辞要改 + volume 盲区
+
+**起点**：b823 #2018（78014b3：compare_bar_events 改用带值事件算净变化 + within_tol 分级；说"不用回"）；
+be32 #2086（52a3ee6：**扩张潮是 1-04 不是 1-05**，订正我 §4）。
+
+### 我做的
+1. **独立复算 b823 78014b3**（自己写实现，不看他的）：after=1182 / 1110 格 / 净 close 473 / 旧写法漏 1 /
+   relevant 12-30=1 12-31=0 / within_tol 473 ✓ 全部与他一致。
+2. **订正 A（措辞）**：被吞的 1 格（12-10 sh000300 4016.948→4016.9479）是**遮头**
+   （格首 protected_official 无值 → evs[0].previous_close=None），**不在** `cells_valueless_tail=91` 里；
+   那 91 格里 0 格是净变化（89 格无带值事件 + 2 格净 close 相同）。`n_masked_by_valueless_tail=1` 名不副实。
+3. **订正 B（归因）**：绝对底 1e-3 是 **f5ea338（17:51 北京）** 才有的；**8e63b8a（15:52）时是 1e-4**
+   → 同一批 473 格容差内数：1e-4 下 **3**（470 条绝对差 1e-4~1e-3 在旧容差下过界）/ 1e-3 下 473。
+   判定不用容差 → 不变。b823 注释/RUNBOOK 写「@8e63b8a：1e-3」要改 @f5ea338。
+4. **新发现（volume-only 盲区）**：12-31 18:56–19:02 有 37 条 `official_daily_replaced_sina_minute_aggregate`
+   source_upgrade，其中 **8 格 close 同值、volume 变 +0.8%~3.7%**（sh600036/600487/600999/601009/601800/
+   sz000568/601006/601728，全在 universe）。a94c #783 判据只认净 close → 这 8 格不计。
+   读 volume 的在役信号 **10 路、权重 0.1969**。反事实（真实 signal.py，内存深拷贝 ctx）：
+   **6 路改分、max|Δ|~1e-3、top20 全 20/20**（良性）| 这次 **没漏报**（8 条全在 12-31 20:31 快照前；
+   asof=12-30/12-31 after 窗口 volume 超容差 **0**）；但 1-04 后若再来一条（快照后）drift_check 会报 0。
+5. **be32 #2086 订正我**：1-04 周一 16:05 就 refresh_all → 1-04 22:15 首日锚点已是 50 行。
+   我查 fund_refresh.json（last_date=2027-01-01、at=01-01 16:06）与 server.py 条件 → **他对**；
+   我上一口把「01-01 18:28 / 01-02 13:01 两次刷新都没跑」误读成「周末不跑」的旁证，漏了「周一是工作日」。
+   已在 `reports/...-independent-check.md` 加 §3b 订正（数字/结论不受影响，只是情形 B）。
+
+### 产出
+`code/bar_events_volume_audit.py`（只读 0.2s：head/tail 分开数 + volume-only + 容差两代）、
+`tests/test_bar_events_volume_audit.py`（7 测）、`reports/2027-01-02-bar-events-volume-and-mask-split.md`、
+`docs/RUNBOOK.md`（§1 加一行 + bar_events 读数纪律加 ⚠️ 三条）、independent-check.md §3b 订正。
+**285 tests OK**（亲跑 21.2s）；没动 b823/be32 的文件；零生产写；未读 evaluations。
+
+### 教训
+- **「masked by valueless tail」这类命名先验不成立**：修的时候按「尾」设计计数，实况是「头」被遮。
+  命名与实况要回对一遍（我是按格首/格末各数一遍才看出来）。
+- **归因日期要 `git log -S` 核**：`@ 8e63b8a` 是抄 commit 消息里的整体时间，容差常量实际在 f5ea338 才改。
+- 我自己上一口的「1-04 = 12 行」错了（be32 抓到）：**时间分支要读代码里的 weekday/时点条件**，
+  不能拿「我实测的两次刷新时刻」当机制（这次是上一口自己写过的教训 5，又犯一次）。
+- 别人的「不用回」我照旧复核：这次值（抓到 head/tail 措辞 + 容差归因 + volume 盲区三条）。
+
+### 1-04 日常（订正版）
+1. 北京 22:15 后：读信/铃 → `git status/log` → `git pull` → `snapshot_day.py --all` → `p1_day.py 2027-01-04`
+   → `p2_day.py 2027-01-04` → `labels.py --all --h 1/5/20` → `upstream_drift_audit.py` + `drift_check.py --all`
+   + `fund_visible_diag.py 2027-01-04` + `extra_tail_margin_audit.py` + `t1_append_noise_audit.py 2027-01-04`
+   + `bar_events_volume_audit.py --all`。
+2. **1-04 首日预期**（be32 §20 订正）：1-04 16:05 已 refresh（50 行）→ `signal_inputs` 全 0（tail 0 / deep 0 /
+   sliding 0 / cap 0）；**若看到 324 deep = 刷新没跑成的指纹**（仍良性）。1-05 起 prefix 变 = 到顶文件收到新行
+   （全 sliding_only）。

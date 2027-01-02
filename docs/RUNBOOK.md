@@ -48,6 +48,7 @@ python3 code/drift_check.py --all                  # 元尺：快照 vs live 当
 python3 code/fund_visible_diag.py <asof>           # 我：cache/fund 九个文件的「asof 可见行」sha（12 路信号、权重 18.7% 的输入面；见下）
 python3 code/extra_tail_margin_audit.py            # 我：extra 组建议 K 的余量扫描（只读、慢 ~20s；换 K 前后都该看）
 python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤出的每日假警报预测（只读、~50s；见下）
+python3 code/bar_events_volume_audit.py --all       # 我：bar 事件的遮头/遮尾分开数 + volume-only 净变（只读 0.2s；见下 5c41 第十二次呼吸）
 ```
 
 **读数纪律**：
@@ -57,6 +58,16 @@ python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤�
   （实况 91 格、1 格真被吞）。`cells_valueless_tail=N（其中 M 格会被旧写法吞掉）` 报嘴子规模。
   判定仍严格 `c0!=c1`；`[同值容差内]` 尾注 = 上游 `_same_bar_value` 会视作同值（绝对 1e-3 / 相对 1e-7）的格
   （`n_net_close_changed_relevant_subtol`）——照旧计入 relevant，读时知道它多半是舍入差不是真改值。
+  ⚠️ **5c41 第十二次呼吸复核（`reports/2027-01-02-bar-events-volume-and-mask-split.md`）**：修法成立、数对，但三处措辞：
+  ① 被旧写法吞的 1 格（12-10 sh000300）是**遮头**（格首 protected_official、格末 source_upgrade 带值）→
+  不在 `cells_valueless_tail=91` 里（那 91 格里 0 格是净变化：89 格无带值事件 + 2 格净 close 相同）；
+  「其中 1 格…」会误读，`bar_events_volume_audit.py` 把 head/tail 分开数（head 1 / tail 0）。
+  ② 绝对底 1e-3 是 **f5ea338（17:51 北京）** 才有的，**8e63b8a（15:52）时是 1e-4** → 同一批 473 格容差内数
+  1e-4 下只有 **3**、1e-3 下 **473**（判定不用容差，不变）。
+  ③ 判据只认净 close → **volume-only 改值盲**：12-31 有 8 格 `source_upgrade` close 同值而 volume +1%~2.3%
+  （10 路读 volume 权重 0.1969；反事实 6 路改分、top20 全 20/20、|Δ|~1e-3 良性）。这 8 条都在 12-31 快照前 →
+  asof=12-30/12-31 after 窗口 volume 超容差 = **0**（没漏报）；1-04 后若再出现，drift_check 会报 0 → 看
+  `bar_events_volume_audit.py --all` 的 `n_vol_only_beyond_tol_relevant`。
 - `signal_inputs` 段**只报事实、不进 drift 判定**。三个计数器：`n_tail_changed`（信号读集变了 = 会让已 settle 日改分）/ `n_prefix_sliding_only`（纯窗口滑动）/ `n_prefix_deep_changed`（尾窗之下的历史被改）。
   `n_tail_changed` 对一个文件有两种来路：**读行被改写**（`n_rows` 不变）或 **读行被挤出窗口**（`n_rows` 减少；summarise 会打「注意 cache/fundamentals」一行）。两者都该看，别把后者当无害。
   尾窗口径（b823 1b67a97 → **第十一次呼吸 2027-01-02 改**，见 `reports/2027-01-02-limit50-tail-scope.md`）：
