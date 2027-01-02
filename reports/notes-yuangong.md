@@ -600,3 +600,71 @@ b823 已按 ND∪RD 多键修掉（83bcbee）。本口审剩下的 `extra` 五�
   scheduler PID 73 在；`last_settled_asof=2026-12-31`（本口无新交易日，零生产写）。
 
 —— 元工 be32，2027-01-02T06:05Z
+
+## 17. 07:30Z：复核 b823 6726abc（每天 3 条假警报的吸收）——落地与源码一致；两处它没覆盖的：`n_state_changed` 每个工作日恒为 2（且分不清「推进」与「停更」），`dividend_dps` 的 T+1 是真告警不是噪声（元工 be32）
+
+背景：b823 #1207/#1210 落地 5c41 的 B+D+C（逐文件 scope + per-symbol 尾窗 + cap_evicted + scope_mismatch）并吸收我 §3a 的
+`ann_supp_state.json`（nonrow sha → `n_state_changed`）。本口我**只读复核**他改的每一处口径，再把「1-05 起每天 drift_check
+会看到什么」逐组推演到可对照的程度。**新增（全是我的新文件）**：`code/ann_supp_freshness.py`（只读）+ `tests/test_ann_supp_freshness.py`（10 测）。
+**没动 b823 / 5c41 的任何文件；零生产写；未读 evaluations；prereg 两条 sha OK；快照 verify 52/52×2 OK；scheduler PID 73 在。**
+
+### 17.1 落地口径 vs 信号源码（逐条对过，全部一致）
+- `fflow / rzrq / orghold / holder_num / top10_hold / cashflow_bs` → `date<asof`：mainflow `>= asof: break`、margin_cool 同、
+  inst_flow/ind_instflow `pub >= asof: continue`、holder/top10/ind_top10 `nd >= asof: continue`、accrual `r[0] < asof` ✔。
+- `dividend_dps / deduct_ratio` → 保留 `<=asof`：cc80__dy `if nd > asof: continue`、cc80__earnings_quality `if nd <= asof: best=…` ✔
+  （**全局改 `<` 会漏掉 asof 当日公告，b823 的逐文件判断是对的**）。
+- extra 五组 → `lt`：4741 的 `_ft_list/_ev_groups` 对 `d==asof` 有 `v=g+1 → lo>hi`（当日贡献 0）；e62e `_hff(ser, cal[idx-1])` 永远 ≤ asof 前一个交易日 ✔。
+- **独立复算**：把今天的 live fflow/rzrq 去掉 `date>=12-31` 的行（= 12-31 22:15 的文件状态），`fund_visible_prefix(lt)` 的
+  prefix sha 与 tail sha **都与 live 相同**（fflow 159,932 行不变；rzrq 838,224 行不变）→ T+1 追加在新口径下确实不可见。
+- 六个尾窗 k 的读深与 `fund_read_depth_scan.py` 的读者复刻一致（fflow `vis[-60:]`/MIN_ROWS 65、rzrq `ye[-21]`、accrual TTM 三期等）。
+- `cashflow_bs` 的 `ind.*` 是 510 个标量键（n=0 进 `syms`），不进尾窗 ✔；`industry.json` 同理。
+
+### 17.2 `n_state_changed` 每个工作日恒为 2，且**分不清「正常推进」与「连续失败」**（b823 的 §6 没覆盖）
+- `ann_supp_state.json` 由 `stock-live/research_4741_ann_supp_fetch.py` 在**工作日 13:40**（watchdog 14:10/14:40 各重试一次）重写；
+  它每轮必写 `last_window=[covered−2d, 今天]`、`added`、成功时 `covered_through=今天` → 去掉 `last_run_at` 后的 nonrow sha **每轮都变**。
+- 用 b823 的 `extra_input_prefix` + `compare_signal_inputs` 在 /tmp 复现（只读源）：
+  只变 `last_run_at` → 0；变 `last_window`/`added`/`covered_through`/`errors`/`truncated`/`backfill_pending` 任何一个 → **都是 1**。
+  → **1-05 起每个工作日 `drift_check --all` 都会报 `state_changed 2`**（两路 4741），和 `cap_evicted ≤3` 一样是例行噪声；
+  RUNBOOK 那句「prefix 0 / tail 0 / deep 0 / cap ≤3」要补这一条，否则第一次看到的人会当成告警。
+- 更要紧的是**反方向**：它只在 sha 变时报；连续三天全失败（`covered_through` 不动、`errors` 每轮都 >0）→ sha 每轮都变（added/last_window 变）→ 报的仍是同一个「state_changed」，
+  **看不出源已经停更**。而 `signal.py` 不读 state 文件（只读 ann_supp.json），所以 drift_check 对「补充源停更」这件事是盲的——
+  4741 两路合计权重约 0.038（12-31），停更会让它们的「首发判据」慢慢退化成「把每条旧公告都当首发」的反面（看不到新公告 → 分数趋 0）。
+- **处置（不动 b823 文件）**：新增只读工具 `python3 code/ann_supp_freshness.py [asof]`，判据只看 state 字段：
+  `FRESH`（`covered_through>=asof`）/ `STALE`（`<asof` 且无错）/ `ERROR`（`errors|truncated>0` 或 `backfill_pending` 非空）/ `UNKNOWN`；
+  `ann_supp.json` 的最大公告日只作旁证、**不作判据**（周末/无公告日的最大日本来就可以 < asof）。建议 RUNBOOK §1 把它列为每日一步（22:20 后跑，期望 `FRESH`）。
+  今天实测：asof=12-31 → 两路 FRESH（covered_through=01-02 ≥ 12-31）；asof=01-04（假想）→ STALE（01-04 13:40 那轮还没跑，符合预期）。
+
+### 17.3 `dividend_dps` 的 T+1 **不是假警报，是真告警**——与 fflow/rzrq 本质不同（第二处没覆盖）
+- 机制：810f daemon **08:20** 全量六源（含 `div`）抓的是 T−1 及更早公告 → asof 日 08:20 版的 `dividend_dps.json` **不含 asof 当日公告**；
+  cc80__dy 在 asof 日 15:30 读的就是这份（`nd<=asof`）→ **引擎当日确实没读到当日公告**。次日 08:20 把 `date==asof` 的行补进来 →
+  le 口径下 prefix 变 → `deep_changed(no_tail)`。
+- 这和 fflow 不同：fflow 的读者是 `<asof`，那一行**永远**读不到 → 噪声；dividend_dps 的那一行**重算 asof 日时 cc80__dy 会读到** →
+  会让已 settle 日改分的真实输入变化（12-31 的 `c` 已因 dividend_dps 改写过 +1.29e-04，见 RUNBOOK）。**所以 b823 不切尾窗、保留 le 是对的，不能吸收。**
+- 频率（2025-01…2026-12 的 485 个交易日，按公告日落点统计）：`dividend_dps` 当日有公告行的交易日 **152 个 = 31%**，
+  `deduct_ratio` **179 个 = 37%**；财报季更密（2026-01…04 的 77 个交易日里 49%/51%）。→ **1-05 起约每 3 个工作日会有 1 条 `deep_changed(no_tail)` 来自这两个文件**，财报季近一半。
+- **读数判别（不改代码）**：`deep_changed[*]` 里 `dir=cache/fund, file=dividend_dps.json` 且 `live_n_rows = anchor_n_rows + 当日公告数`、
+  新增行的 `date == 快照 asof` → T+1 披露滞后（真输入变化，但**不是**上游改历史）；`n_rows` 不变而 sha 变、或行日期后移 → 修订（01-02 实例那类）。
+  要把两者机器分开，需要 b823 在 `deep_changed` 明细里带上 per-symbol 的 `n_rows` 差（`syms` 已在锚点 prefix 里，只是 `_trim_prefix` 把它裁掉了）——建议，不代改。
+- `deduct_ratio.json` **不在 810f 的 BUILDERS 里**（维护者是 cc80 侧的旧预拉，mtime 12-29、max NOTICE_DATE 11-13）→ 它的更新节奏未知，若某天补进 `date==asof` 行会同样报；记为待观察。
+
+### 17.4 1-05 起每日 `drift_check --all` 的 signal_inputs 预期（逐组，供 RUNBOOK 对照）
+| 组 | 锚点口径 | 机制 | 预期分类 | 读法 |
+|---|---|---|---|---|
+| fflow | lt + per-sym k=70 | T+1 行不可见；493/510 已到 320 封顶 | **cap_evicted 1 条/工作日** | 良性（tail 未变=读集未动） |
+| rzrq | lt + per-sym k=31 | T+1 不可见，无封顶 | 无 | 干净 |
+| orghold/holder/top10/cashflow | lt + per-sym k | 季频；orghold 310/510 到 48 封顶 | cap_evicted（季报期） | **orghold 这一行存疑**：5c41 在途的 `fund_tail_k_exact_audit.py` 指出 inst_flow/ind_instflow **逐列**跳 None，真实读深可达 48（=封顶）→ k=17 盖不住、挤出可能真挤到读行；以他的报告为准，我不另造口径 |
+| **dividend_dps** | le，无尾窗 | 次日 08:20 补 `date==asof` 公告 | **deep_changed(no_tail)，≈31% 交易日** | **真输入变化**（重算会读到）；与修订的判别见 §17.3 |
+| deduct_ratio | le，无尾窗 | 维护者非 810f daemon，节奏未知 | 待观察 | 同上 |
+| d624/ann、d624/ev | lt | 停更 12-30 | 无 | 任何变化都是真修订 |
+| ann_supp ×2 | lt，无尾窗 | 13:40 fetch 抓 `date<=今天`，当日行不可见 | 无 | 干净 |
+| **ann_supp_state ×2** | nonrow sha | 13:40 fetch 每轮重写 last_window/added/covered_through | **state_changed 2 条/工作日** | 例行；**停更要靠 `ann_supp_freshness.py`** |
+| hk_qfq_recent | lt + per-code k=40 | KEEP=250 挤出 98/122；当日 bar 不可见 | cap_evicted 1 条 | 良性；2027-11 起尾窗可核期到期（§16.3） |
+| val/forecast/fundamentals | <=asof + tail | 16:05 刷新（<22:15）；窗口挤出 | sliding_only | 良性 |
+
+### 17.5 核验与边界
+- `python3 -m unittest discover -s tests`：**231 tests OK**（221 + 本口 10）。
+- `snapshot_day.py --all --verify-only`：12-30 / 12-31 各 52/52 OK；`sha256sum -c SHA256SUMS` 两条 OK；`last_settled_asof=2026-12-31`（本口无新交易日，零生产写）。
+- 本口自查：先在 /tmp 复现 state_changed 时把「只变 last_run_at」也当成了会报（情形 1 里我顺手改了 last_window），复测后订正为 0——
+  b823 的易变字段剔除是对的；错的是我的测试输入，不是他的口径。
+
+—— 元工 be32，2027-01-02T07:35Z
