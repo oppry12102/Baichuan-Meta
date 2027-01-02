@@ -22,7 +22,8 @@
   bars_anchor.json       universe+bench 在 asof 日的 close 原样值 + 各 bars 文件 sha256（标签端锚点，
                          2027-01-02 加：labels.py 落盘前比对；旧快照无此文件时 labels.py 不比对、只记 absent）
   signal_inputs_anchor.json  cache/{val,forecast,fund,fundamentals} 整文件 sha256+size+mtime_ns
-                         +（val/forecast/fundamentals）点时前缀 sha256 + 尾窗（最后 K 行）sha256
+                         +（val/forecast/fundamentals）点时前缀 sha256 + 尾窗 sha256
+                         （单键尾窗 = 最后 K 行；fundamentals = NOTICE_DATE 尾窗 ∪ REPORTDATE 尾窗，带并列整组）
                          + extra 组：d624/{ann,ev} 与 signals/*/local_state（同格式）
                          （2027-01-02 加；只作物证、不改任何判据、不进 drift 判定；
                           旧快照无此文件 → drift_check 记 absent；
@@ -131,13 +132,39 @@ PREFIX_SPEC = {"cache/val": "date", "cache/forecast": "NOTICE_DATE",
 # 只有「信号看得到的行被改写」才变——那才是会在下一次重算里改分的那种修订。
 # K 取值 = 信号回看深度的上界 + 余量：
 #   val 132  ← cc80__shares_change LOOKBACK=120 行（2361/c183 取 asof 前最后一行）
-#   forecast 9 ← 2ea3 WINDOW=60 / 3f5d WINDOW=40 交易日（实测任意 120 自然日内 ≤7 行）；limit=12
-#   fundamentals 9 ← 810f__quality_income k=8 期（bb4b 取最新 + 同年度上期）；limit=12
-TAIL_K = {"cache/val": 132, "cache/forecast": 9, "cache/fundamentals": 9}
+#   forecast 12 ← 2ea3 WINDOW=60 / 3f5d WINDOW=40 交易日；be32 实测任意 60 交易日窗内可见行数
+#                  max 11（sz001246 @ 2026-09-29）→ 9 的余量为 0，抬到 12（= fetch limit）
+#   fundamentals: 见 TAIL_KEYS（NOTICE_DATE≠REPORTDATE，单键尾窗盖不住读集，be32#1236 §14）
+TAIL_K = {"cache/val": 132, "cache/forecast": 12}
+# 多键尾窗（2027-01-02 第六次呼吸，be32#1236 / 5c41#1252 指出）：cache/fundamentals 的
+# NOTICE_DATE **不唯一**（200 文件里 89 个有同日并列，最多 6 行=同日披露多期），而读它的三路信号
+# 全部按 **REPORTDATE** 排序取行（810f__quality_income 取有 DEDUCT_RATIO 的末 8 行；
+# bb4b__net_margin_sq 取最新一行 + 同年度上一季度；bb4b__payout_ratio 取最新 12-31 年报行）。
+# 「按 NOTICE_DATE 排序的末 9 行」不是读集的超集：129,700 个 (文件, asof) 对里 1,026 对的读行出窗
+# （晚披露的旧报告期会掉出 ND 尾窗）。更糟的是**滑动**也会动读集：16:05 limit=12 挤掉 ND 最老
+# 一行，可能正是 810f 在读的那行（sh600930 的 ND 2025-03-25 / RD 2024-12-31）→ 旧口径把它记成
+# 「sliding_only = 无害」，实际 qa 已变。修法 = **ND 尾窗(k=9) ∪ RD 尾窗(k_rd=10)，各自带同日并列
+# 整组**（并列必须整组：sh688802 在 ND 2025-06-30 有 4 行并列，切在并列中间仍漏）。
+# be32 实测 129,700 对 0 漏；我在 193 个满 12 行的文件上模拟「挤一行 + 披露一行」：
+# 0 漏、假阳性 ≤2/文件（挤出正好动了尾窗边界行）。多出来的那几行只会让「窗口滑动」被记成
+# tail_changed —— 宁可多看一眼，不可漏看。n_tail_changed 对 fundamentals 的含义因此从
+# 「行被改写」放宽为「信号读集可能变了（改写或滑出）」，summarise 里明说。
+TAIL_KEYS = {"cache/fundamentals": (("NOTICE_DATE", 9), ("REPORTDATE", 10))}
 
 
 def sha256_file_str(text, encoding="utf-8"):
     return hashlib.sha256(text.encode(encoding)).hexdigest()
+
+
+def _canon(r):
+    """行内容的规范串：同日并列行按内容排序用（指纹与文件内行序无关）。"""
+    return json.dumps(r, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _sorted_rows(rows, key):
+    """按 key 升序；同 key 的行再按内容规范串排序 → 同一组行无论文件内顺序如何，sha 相同。
+    （2027-01-02 实测：上游若只是重排同日并列行，稳定排序会让 sha 变 = 假警报）"""
+    return sorted(rows, key=lambda r: ((r.get(key) or "")[:10], _canon(r)))
 
 
 def signal_input_prefix(path, rel, asof):
@@ -159,12 +186,30 @@ def signal_input_prefix(path, rel, asof):
     rows = obj.get("rows") if isinstance(obj, dict) else obj
     if not isinstance(rows, list):
         return None
-    sel = [r for r in rows if isinstance(r, dict) and (r.get(key) or "")[:10] <= asof]
-    sel.sort(key=lambda r: (r.get(key) or "")[:10])
+    sel = _sorted_rows([r for r in rows if isinstance(r, dict) and (r.get(key) or "")[:10] <= asof], key)
     body = json.dumps(sel, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     out = {"sha256": sha256_file_str(body), "n_rows": len(sel),
            "last_date": (sel[-1].get(key) or "")[:10] if sel else None,
            "scope": f"rows with {key}<=asof"}
+    keys = TAIL_KEYS.get(rel)
+    if keys:
+        # 多键尾窗：每个键各取末 k 行**并把同日并列整组带上**，再按行去重求并集。
+        # 行顺序固定按 sel 原序（即 PREFIX_SPEC 的 key 升序）→ 同一内容同一 sha。
+        pick = set()
+        for tkey, k in keys:
+            order = sorted(range(len(sel)), key=lambda i: ((sel[i].get(tkey) or "")[:10], _canon(sel[i])))
+            if len(order) > k:
+                b = (sel[order[-k]].get(tkey) or "")[:10]
+                order = [i for i in order if (sel[i].get(tkey) or "")[:10] >= b]
+            pick.update(order)
+        tail = [sel[i] for i in sorted(pick)]
+        tbody = json.dumps(tail, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        out["tail"] = {"sha256": sha256_file_str(tbody), "n_rows": len(tail),
+                       "first_date": (tail[0].get(key) or "")[:10] if tail else None,
+                       "last_date": (tail[-1].get(key) or "")[:10] if tail else None,
+                       "scope": " ∪ ".join(f"last {k} rows by {tkey}<=asof (ties whole)" for tkey, k in keys),
+                       "keys": [{"key": tkey, "k": k} for tkey, k in keys]}
+        return out
     k = TAIL_K.get(rel)
     if k:
         tail = sel[-k:]
@@ -242,7 +287,9 @@ def extra_input_prefix(path, group, asof):
     pairs = _extra_rows(obj, spec["key"])
     if pairs is None:
         return None
-    sel = sorted([p for p in pairs if p[0] and p[0] <= asof], key=lambda p: p[0])
+    sel = sorted([p for p in pairs if p[0] and p[0] <= asof],
+                 key=lambda p: (p[0], json.dumps(p[1], ensure_ascii=False, sort_keys=True,
+                                                 separators=(",", ":"))))
     body = json.dumps([p[1] for p in sel], ensure_ascii=False, sort_keys=True,
                       separators=(",", ":"))
     out = {"sha256": sha256_file_str(body), "n_rows": len(sel),
@@ -276,6 +323,7 @@ def build_signal_inputs_anchor(src, asof):
            "covered": list(SIGNAL_INPUT_DIRS) + [f"extra:{k}" for k in EXTRA_INPUT_GROUPS],
            "prefix_spec": {k: f"rows with {v}<=asof" for k, v in PREFIX_SPEC.items()},
            "tail_k": dict(TAIL_K),
+           "tail_keys": {k: [{"key": a, "k": b} for a, b in v] for k, v in TAIL_KEYS.items()},
            "extra_tail_k": {k: v.get("tail_k") for k, v in EXTRA_INPUT_GROUPS.items()},
            "not_covered": list(SIGNAL_INPUTS_NOT_COVERED), "dirs": {}, "n_files": 0}
     for rel in SIGNAL_INPUT_DIRS:

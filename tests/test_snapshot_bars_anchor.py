@@ -161,6 +161,148 @@ class BarsAnchorTests(unittest.TestCase):
         self.assertTrue(a["not_covered"])  # 只剩「信号联网取数」
         self.assertNotIn("d624", " ".join(a["not_covered"]))
 
+    # ---- 2027-01-02 第六次呼吸：fundamentals 多键尾窗（be32#1236 / 5c41#1252）----
+    @staticmethod
+    def _fund_rows():
+        """按真实形态构造：NOTICE_DATE 有并列、ND 顺序 ≠ RD 顺序（仿 sh600930 / sh688802）。
+        810f__quality_income 按 REPORTDATE 升序取有 DEDUCT_RATIO 的末 8 行 → 会读到 RD 2024-12-31
+        这行（ND 2025-03-25，在 ND 倒数第 4 位 → 落在旧口径「ND 末 9 行」之内，但 ND 末 9 行若再被
+        挤掉 1 行它就出窗；更要紧的是下面 test_fundamentals_tail_covers_readset 直接用 12 行形态核）。"""
+        return [
+            {"NOTICE_DATE": "2026-10-29", "REPORTDATE": "2026-09-30", "DEDUCT_RATIO": 0.9945},
+            {"NOTICE_DATE": "2026-08-27", "REPORTDATE": "2026-06-30", "DEDUCT_RATIO": 0.9894},
+            {"NOTICE_DATE": "2026-04-21", "REPORTDATE": "2026-03-31", "DEDUCT_RATIO": 0.9951},
+            {"NOTICE_DATE": "2026-04-21", "REPORTDATE": "2025-12-31", "DEDUCT_RATIO": 0.9973},
+            {"NOTICE_DATE": "2025-10-29", "REPORTDATE": "2025-09-30", "DEDUCT_RATIO": 0.9951},
+            {"NOTICE_DATE": "2025-08-27", "REPORTDATE": "2025-06-30", "DEDUCT_RATIO": 0.9913},
+            {"NOTICE_DATE": "2025-06-27", "REPORTDATE": "2025-03-31", "DEDUCT_RATIO": 0.9886},
+            {"NOTICE_DATE": "2025-03-25", "REPORTDATE": "2024-12-31", "DEDUCT_RATIO": 0.9652},
+            {"NOTICE_DATE": "2025-10-29", "REPORTDATE": "2024-09-30", "DEDUCT_RATIO": 0.9797},
+            {"NOTICE_DATE": "2024-08-30", "REPORTDATE": "2024-06-30", "DEDUCT_RATIO": 0.987},
+            {"NOTICE_DATE": "2025-06-27", "REPORTDATE": "2024-03-31", "DEDUCT_RATIO": 0.9845},
+            {"NOTICE_DATE": "2024-04-29", "REPORTDATE": "2023-12-31", "DEDUCT_RATIO": 0.992},
+        ]
+
+    def _fund_tail(self, rows, asof="2026-12-31"):
+        from code.snapshot_day import signal_input_prefix
+        p = self.root / "fundamentals_test.json"
+        _w(p, rows)
+        return signal_input_prefix(str(p), "cache/fundamentals", asof)
+
+    def test_fundamentals_tail_is_union_of_nd_and_rd_tails(self):
+        """尾窗 = ND 尾窗(k=9, 带并列整组) ∪ RD 尾窗(k_rd=10, 带并列整组)；锚点如实记 keys。"""
+        rows = self._fund_rows()
+        t = self._fund_tail(rows)["tail"]
+        self.assertNotIn("k", t)
+        self.assertEqual([x["key"] for x in t["keys"]], ["NOTICE_DATE", "REPORTDATE"])
+        self.assertEqual([x["k"] for x in t["keys"]], [9, 10])
+        # ND 尾窗(k=9)：ND 2025-03-25…2026-10-29 共 9 行（最老的 ND 2024-04-29 出窗）
+        # RD 尾窗(k_rd=10)：RD 2024-03-31…2026-09-30 共 10 行 → 并集 = 11 行
+        # （ND 2024-04-29 / RD 2023-12-31 两键都出窗 → 不在尾窗；它不是任何信号的读行）
+        self.assertEqual(t["n_rows"], 11)
+        self.assertEqual(t["scope"], "last 9 rows by NOTICE_DATE<=asof (ties whole) ∪ "
+                                    "last 10 rows by REPORTDATE<=asof (ties whole)")
+        # 同内容重排文件内顺序 → 同 sha（规范化）
+        import random
+        shuf = rows[:]
+        random.Random(7).shuffle(shuf)
+        self.assertEqual(self._fund_tail(shuf)["tail"]["sha256"], t["sha256"])
+
+    def test_fundamentals_tail_covers_signal_readset(self):
+        """按源码复刻三路信号的读集（810f 末 8 行有 DEDUCT_RATIO / bb4b 最新+同年度上季 / payout 最新年报），
+        逐 (asof, 读行) 核：读行必须都在尾窗里（旧口径 ND-tail-9 会漏：be32 实测 129,700 对里 1,026 对）。"""
+        from code.snapshot_day import signal_input_prefix
+        rows = self._fund_rows()
+        p = self.root / "fundamentals_test.json"
+        _w(p, rows)
+
+        def rd(r):
+            return str(r.get("REPORTDATE") or "")[:10]
+
+        def nd(r):
+            return str(r.get("NOTICE_DATE") or "")[:10]
+        asofs = sorted({nd(r) for r in rows}) + ["2026-12-31"]
+        checked = 0
+        for asof in asofs:
+            pre = signal_input_prefix(str(p), "cache/fundamentals", asof)
+            sel = sorted([r for r in rows if nd(r) < asof], key=rd)      # 信号口径：ND < asof
+            sel_impl = [r for r in rows if nd(r) <= asof]                # 前缀口径：ND <= asof
+            if not sel:
+                continue
+            read = []
+            vals = [r for r in sel if r.get("DEDUCT_RATIO") is not None]
+            read += vals[-8:]                                   # 810f__quality_income
+            read.append(sel[-1])                                  # bb4b__net_margin_sq 最新
+            y, m = rd(sel[-1])[:4], rd(sel[-1])[5:7]
+            want = {"06": "03", "09": "06", "12": "09"}.get(m)
+            if want:
+                for r in reversed(sel[:-1]):
+                    if rd(r)[:4] == y and rd(r)[5:7] == want:
+                        read.append(r)
+                        break
+            anns = [r for r in sel if rd(r)[5:10] == "12-31"]
+            if anns:
+                read.append(max(anns, key=rd))                   # bb4b__payout_ratio
+            # 用前缀 sha 的同一序列化把尾窗行还原成集合比对：直接由 keys 规则重建尾窗索引
+            pick = set()
+            for key, k in (("NOTICE_DATE", 9), ("REPORTDATE", 10)):
+                order = sorted(range(len(sel_impl)), key=lambda i: (str(sel_impl[i].get(key) or "")[:10],
+                                                                   json.dumps(sel_impl[i], sort_keys=True)))
+                if len(order) > k:
+                    b = str(sel_impl[order[-k]].get(key) or "")[:10]
+                    order = [i for i in order if str(sel_impl[i].get(key) or "")[:10] >= b]
+                pick.update(order)
+            tail_ids = {id(sel_impl[i]) for i in pick}
+            self.assertEqual(pre["tail"]["n_rows"], len(pick))
+            self.assertEqual(pre["n_rows"], len(sel_impl))
+            for r in {id(r): r for r in read}.values():   # 去重（同一行可被多路信号读）
+                self.assertIn(id(r), tail_ids, f"asof={asof} 读行 ND={nd(r)} RD={rd(r)} 出尾窗")
+                checked += 1
+        self.assertGreater(checked, 30)
+
+    def test_fundamentals_tail_changes_when_signal_row_is_evicted(self):
+        """16:05 limit=12 挤掉 ND 最老一行（ND 2024-04-29 / RD 2023-12-31）——这行不是读行 → 尾窗不变（滑动）；
+        挤掉 ND 2025-03-25 / RD 2024-12-31（810f 在读）→ **尾窗必须变**（旧口径会记成 sliding_only=无害）。"""
+        rows = self._fund_rows()
+        t0 = self._fund_tail(rows)["tail"]
+        # a) 挤掉非读行
+        a = [r for r in rows if r["NOTICE_DATE"] != "2024-04-29"]
+        ta = self._fund_tail(a)["tail"]
+        self.assertEqual(ta["sha256"], t0["sha256"])
+        self.assertEqual(ta["n_rows"], t0["n_rows"])
+        # b) 挤掉 810f 在读的行
+        b = [r for r in rows if not (r["NOTICE_DATE"] == "2025-03-25" and r["REPORTDATE"] == "2024-12-31")]
+        tb = self._fund_tail(b)["tail"]
+        self.assertNotEqual(tb["sha256"], t0["sha256"])
+        self.assertEqual(tb["n_rows"], t0["n_rows"] - 1)
+        # c) 追加 asof 之后的新披露（NOTICE_DATE > asof）→ 前缀与尾窗都不变
+        c = rows + [{"NOTICE_DATE": "2027-01-06", "REPORTDATE": "2026-12-31", "DEDUCT_RATIO": 0.9}]
+        pc = self._fund_tail(c)
+        self.assertEqual(pc["tail"]["sha256"], t0["sha256"])
+        self.assertEqual(pc["n_rows"], 12)
+        # d) 追改读行（DEDUCT_RATIO 0.9652→0.10）→ 尾窗变
+        d = [dict(r) for r in rows]
+        for r in d:
+            if r["REPORTDATE"] == "2024-12-31":
+                r["DEDUCT_RATIO"] = 0.10
+        td = self._fund_tail(d)["tail"]
+        self.assertNotEqual(td["sha256"], t0["sha256"])
+
+    def test_forecast_tail_k_is_12(self):
+        """be32 实测 60 交易日窗内可见行数 max 11 → forecast 尾窗 K 从 9 抬到 12（= fetch limit）。"""
+        from code.snapshot_day import TAIL_K, TAIL_KEYS
+        self.assertEqual(TAIL_K["cache/forecast"], 12)
+        self.assertNotIn("cache/forecast", TAIL_KEYS)
+        self.assertNotIn("cache/val", TAIL_KEYS)
+        rows = [{"NOTICE_DATE": f"2026-{m:02d}-{d:02d}", "PREDICT_TYPE": "首亏"}
+                for m, d in [(1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (7, 1), (8, 1), (9, 1), (10, 1), (11, 1), (12, 1)]]
+        p = self.root / "forecast_test.json"
+        _w(p, rows)
+        from code.snapshot_day import signal_input_prefix
+        t = signal_input_prefix(str(p), "cache/forecast", "2026-12-31")["tail"]
+        self.assertEqual(t["k"], 12)
+        self.assertEqual(t["n_rows"], 12)
+
     def test_extra_input_prefix_sliding_vs_revision(self):
         """d624/ann 追加新公告 → 整文件变、前缀不变；改 asof 前的旧公告 → 前缀变（同一口径）。"""
         import json as _j

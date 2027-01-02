@@ -388,6 +388,10 @@ def compare_signal_inputs(snap_dir, src, asof):
         forecast/fundamentals 是 limit=12，每天 16:05 刷新会挤掉最老的行 = window_evicted 不算修订；
         全前缀 sha 会因此每天变（实测 489/510 个 val 文件）→ 只看 tail 才不误报）。
         prefix 变了而 tail 没变 → 记 `n_prefix_sliding_only`（窗口滑动，不动信号可见数据）。
+        **cache/fundamentals 例外（2027-01-02 be32#1236）**：读它的信号按 REPORTDATE 取行、NOTICE_DATE
+        有并列，所以尾窗是「ND 尾窗 ∪ RD 尾窗（带并列整组）」；读行被**挤出窗口**也会让该尾窗变
+        → 对 fundamentals，n_tail_changed 的含义是「信号读集可能变了（改写或滑出）」，sliding_only
+        才能读作无害。读数纪律见 docs/RUNBOOK.md。
       * `n_file_changed` = 整文件 sha 变了（含例行追加、mtime 抖动）—— 仅作旁证，噪声大。
     旧快照没有 signal_inputs_anchor.json → available=False（不猜）。
     未覆盖：d624 公告库、signals/*/local_state、信号联网取数（见锚点里的 not_covered）。
@@ -437,6 +441,7 @@ def compare_signal_inputs(snap_dir, src, asof):
                             if len(out["tail_changed"]) < 40:
                                 out["tail_changed"].append({
                                     "dir": rel, "file": name, "k": wt.get("k"),
+                                    "keys": wt.get("keys"), "scope": wt.get("scope"),
                                     "anchor_tail": wt, "live_tail": gt})
                         else:
                             # 前缀变、尾窗没变：是「窗口滑动」还是「尾窗之下的历史被改」？
@@ -568,18 +573,25 @@ def summarise(res):
         per = " ".join(f"{k}:前缀{v['n_prefix_changed']}/整文件{v['n_file_changed']}/{v['n_anchor']}"
                        for k, v in sorted(si["dirs"].items()))
         lines.append(f"  signal_inputs（物证，不进 drift 判定）: 尾窗被改写 {si.get('n_tail_changed', 0)} 个"
-                     f"（= 信号看得到的行真被改，会让已 settle 日改分）；点时前缀被改写 {si['n_prefix_changed']} 个"
+                     f"（= 信号读集变了：行被改写，或读行被挤出窗口；会让已 settle 日改分）；点时前缀被改写 {si['n_prefix_changed']} 个"
                      f"（其中 {si.get('n_prefix_sliding_only', 0)} 个仅窗口滑动、"
                      f"{si.get('n_prefix_deep_changed', 0)} 个尾窗之下的历史被改）、"
                      f"整文件变化 {si['n_file_changed']} 个（{per}），现缺 {si['n_missing_now']}，"
                      f"新增 {si['n_new_since']}")
         for x in (si.get("tail_changed") or [])[:5]:
             at, lt = x.get("anchor_tail") or {}, x.get("live_tail") or {}
-            lines.append(f"    {x['dir']}/{x['file']}: 尾窗 k={x.get('k')} sha "
+            kk = (x.get("k") if x.get("k") is not None
+                  else "+".join(str(t.get("k")) for t in (x.get("keys") or [])) + "(多键)")
+            lines.append(f"    {x['dir']}/{x['file']}: 尾窗 k={kk} sha "
                          f"{str(at.get('sha256'))[:12]}→{str(lt.get('sha256'))[:12]} "
                          f"n {at.get('n_rows')}→{lt.get('n_rows')} "
                          f"first {at.get('first_date')}→{lt.get('first_date')} "
                          f"last {at.get('last_date')}→{lt.get('last_date')}")
+        if any(x.get("dir") == "cache/fundamentals" for x in (si.get("tail_changed") or [])) \
+                or ((si.get("dirs") or {}).get("cache/fundamentals") or {}).get("n_tail_changed"):
+            lines.append("    注意 cache/fundamentals: 尾窗含 REPORTDATE 键，读行被挤出窗口也会变 →"
+                         " 该目录的 tail_changed 可能是滑出（看 n_rows 是否减少）而非改写；"
+                         " sliding_only 才能读作无害")
         for x in (si.get("deep_changed") or [])[:5]:
             lines.append(f"    {x['dir']}/{x['file']}: 尾窗未变但前缀变了、行数 "
                          f"{x.get('anchor_n_rows')}→{x.get('live_n_rows')}（不是窗口滑动，"

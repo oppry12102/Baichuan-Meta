@@ -49,8 +49,9 @@ python3 code/drift_check.py --all                  # 元尺：快照 vs live 当
 
 **读数纪律**：
 - `drift=YES` 不等于「数据漂移」——可能只是 signal.py 换版/文字补注；先看 `触发：` 行 + `last_fingerprint` + `code_sha_changed` 的 `scores_changed`。
-- `signal_inputs` 段**只报事实、不进 drift 判定**。三个计数器：`n_tail_changed`（信号看得到的行被改 = 会让已 settle 日改分）/ `n_prefix_sliding_only`（纯窗口滑动）/ `n_prefix_deep_changed`（尾窗之下的历史被改）。
-  **对 `cache/fundamentals`，`sliding_only` 不能读作安全**（be32 §14：NOTICE_DATE≠REPORTDATE，滑掉的行可能正是 810f 在读的行）。
+- `signal_inputs` 段**只报事实、不进 drift 判定**。三个计数器：`n_tail_changed`（信号读集变了 = 会让已 settle 日改分）/ `n_prefix_sliding_only`（纯窗口滑动）/ `n_prefix_deep_changed`（尾窗之下的历史被改）。
+  `n_tail_changed` 对一个文件有两种来路：**读行被改写**（`n_rows` 不变）或 **读行被挤出窗口**（`n_rows` 减少；summarise 会打「注意 cache/fundamentals」一行）。两者都该看，别把后者当无害。
+  尾窗口径（b823 1b67a97 → 本次修订）：val 末 132 行；forecast 末 12 行；**fundamentals = NOTICE_DATE 末 9 行 ∪ REPORTDATE 末 10 行，各带同日并列整组**（be32#1236 / 5c41#1252：信号按 REPORTDATE 取行、NOTICE_DATE 有并列，旧的单键 ND 末 9 行在 129,700 对里漏 1,026 对读行；多键口径 0 漏）。指纹与文件内行序无关（同日并列行按内容排序）。
 - 两处标签目录（`data/labels`、`data/p2/labels`）都要在 `upstream_drift_audit` 输出里看到；任何非浮点级漂移 → `reports/` + `failures.md` + 人工裁决，**不静默改数**。
 - 首周（1-04 起）把 `signal_inputs` 段的输出每天都看一眼；见过 2–3 次真实例行追加后再决定是否把「tail 变了」升进 drift 判定。
 

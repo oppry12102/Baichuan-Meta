@@ -285,6 +285,52 @@ class DriftCheckTests(unittest.TestCase):
         self.assertEqual(si["tail_changed"][0]["k"], 132)
         self.assertFalse(res["drift"])
 
+    def test_fundamentals_evicted_signal_row_is_tail_change_not_sliding(self):
+        """be32#1236：fundamentals 的信号按 REPORTDATE 取行，NOTICE_DATE 有并列。16:05 limit=12 挤掉
+        ND 最老一行可能正是 810f 在读的那行 → 旧口径（ND 末 9 行）会记成 sliding_only=无害。新口径
+        （ND 尾窗 ∪ RD 尾窗，带并列整组）必须把它记成 tail_changed；只重排同日并列行 → 零变化。"""
+        import hashlib as _h
+        rows = [
+            {"NOTICE_DATE": "2026-10-29", "REPORTDATE": "2026-09-30", "DEDUCT_RATIO": 0.99},
+            {"NOTICE_DATE": "2026-08-27", "REPORTDATE": "2026-06-30", "DEDUCT_RATIO": 0.98},
+            {"NOTICE_DATE": "2026-04-21", "REPORTDATE": "2026-03-31", "DEDUCT_RATIO": 0.99},
+            {"NOTICE_DATE": "2026-04-21", "REPORTDATE": "2025-12-31", "DEDUCT_RATIO": 0.99},
+            {"NOTICE_DATE": "2025-10-29", "REPORTDATE": "2025-09-30", "DEDUCT_RATIO": 0.99},
+            {"NOTICE_DATE": "2025-08-27", "REPORTDATE": "2025-06-30", "DEDUCT_RATIO": 0.99},
+            {"NOTICE_DATE": "2025-06-27", "REPORTDATE": "2025-03-31", "DEDUCT_RATIO": 0.98},
+            {"NOTICE_DATE": "2025-03-25", "REPORTDATE": "2024-12-31", "DEDUCT_RATIO": 0.96},   # 810f 读行
+            {"NOTICE_DATE": "2025-10-29", "REPORTDATE": "2024-09-30", "DEDUCT_RATIO": 0.97},
+            {"NOTICE_DATE": "2024-08-30", "REPORTDATE": "2024-06-30", "DEDUCT_RATIO": 0.98},
+            {"NOTICE_DATE": "2025-06-27", "REPORTDATE": "2024-03-31", "DEDUCT_RATIO": 0.98},
+            {"NOTICE_DATE": "2024-04-29", "REPORTDATE": "2023-12-31", "DEDUCT_RATIO": 0.99},
+        ]
+        f = self.src / "cache" / "fundamentals" / "s1.json"
+        _w(f, rows)
+        from code.snapshot_day import signal_input_prefix
+        _w(self.snaps_dir / "signal_inputs_anchor.json", {
+            "asof": self.asof, "created_at_utc": "2027-01-04T14:20:00Z", "not_covered": [],
+            "dirs": {"cache/fundamentals": {"available": True, "files": {"s1.json": {
+                "sha256": _h.sha256(f.read_bytes()).hexdigest(),
+                "prefix": signal_input_prefix(str(f), "cache/fundamentals", self.asof)}}}}})
+        # 纯重排（上游重写同日并列行的顺序）→ 前缀/尾窗都不变
+        _w(f, list(reversed(rows)))
+        si = check(self.asof, snapshots=str(self.snaps), src=str(self.src))["signal_inputs"]
+        self.assertEqual(si["n_file_changed"], 1)
+        self.assertEqual((si["n_prefix_changed"], si["n_tail_changed"], si["n_prefix_sliding_only"]), (0, 0, 0))
+        # 挤掉 810f 在读的 ND 2025-03-25 / RD 2024-12-31 → tail_changed，不是 sliding_only
+        _w(f, [r for r in rows if r["REPORTDATE"] != "2024-12-31"])
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        si = res["signal_inputs"]
+        self.assertEqual(si["n_tail_changed"], 1)
+        self.assertEqual(si["n_prefix_sliding_only"], 0)
+        self.assertIsNone(si["tail_changed"][0]["k"])          # 多键尾窗无单一 k
+        self.assertEqual([t["key"] for t in si["tail_changed"][0]["keys"]], ["NOTICE_DATE", "REPORTDATE"])
+        self.assertEqual(si["tail_changed"][0]["anchor_tail"]["n_rows"] - si["tail_changed"][0]["live_tail"]["n_rows"], 1)
+        self.assertFalse(res["drift"])
+        txt = __import__("code.drift_check", fromlist=["summarise"]).summarise(res)
+        self.assertIn("注意 cache/fundamentals", txt)
+        self.assertIn("多键", txt)
+
     def test_deep_revision_below_tail_is_reported_separately(self):
         """尾窗没变、前缀变了、行数没减 → 不是窗口滑动，是「尾窗之下的历史被改」（深改）。
         （滑动必然让 date<=asof 的行数减少；行数不变说明是改写而不是挤出。）"""
