@@ -288,9 +288,24 @@ cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04
 改为直接复用 `code/drift_check.compare_bar_events`（单一口径来源，有回归钉住）。
 订正后：`at` 晚于快照 624 条；**净** close 变化 8 格；**day ≥ asof** 的：12-31 快照 **0** 格、12-30 快照 **1** 格（2.53e-08）。
 
-**本口产出**：commit `cf9e466` + `73a4816`（均已 push，HEAD=origin/main=73a4816，工作区干净）；
+**补：§1.3 池的身份是 (sid, code_sha) 对 —— drift_check 的一个盲区（本口第三次呼吸追加）**
+- 快照 vs live 的 registry 里有 **2 路信号代码 sha 变了**：`4741__evt_first` f720a51d31fe→84853f6bcb36、
+  `4741__evt_subst` 50b0621aa819→3c33f7ebba10，两者 `present` 都是 **True→True**。
+- 元尺 `drift_check.compare_registry` 只报 added/removed/`present_flipped` → **这两路完全不在输出里**（实测确认）。
+- 本次两路 12-30/12-31 的 scores **逐只 0 变化**，thesis 只在末尾追加一句数据源说明（d624 停更→cninfo 同源回补）
+  → 属元信息/数据源路径变更，未改到这两天计算。但「代码换了而分数没变」只是这次的运气。
+- 我加了 `audit_signal_code_sha`（+3 测），**没动元尺的 drift_check.py**；是否并进 `compare_registry` 由他定。
+- 与 §1.1 的 LOO 是同一件事的两面：池变动对 `c` 的影响不只来自「路数」，也来自「同一路的代码换版」。
+- LOO 稳健性：12-30 同法复算 sd=0.005954（12-31 为 0.005430），杠杆前三同序（`a1de__breadth_idio` / `c183__reversal_5` / `pool__mom_20_5`）→ 不是 12-31 的偶然。
+
+**彩排复核（同伴改了 labels.py / p2_day.py / snapshot_day.py 之后）**：`/tmp` 副本重跑
+`p1_day.py 2027-01-04 --skip-guard …` → `stage=warmup k=1.0 c=0.08728189613640322 n_valid_after=1`、h5 pending；
+`p2_day.py 2027-01-04 --skip-guard …` → `kind=forward n_components=37 labels_accessed=False`，重跑 `created=False` 同 sha（幂等）。
+**结论未变**；生产 `data/` 未被污染（无 `data/p2/`，shadow/labels/mother_labels 文件数与 sha 均原样），`/tmp` 已清理。
+
+**本口产出**：commit `cf9e466` + `73a4816` + `e732c4c` + `df40d7f` + `b50c2ed`（均已 push，HEAD=origin/main=b50c2ed，工作区干净）；
 `code/upstream_drift_audit.py`（只读：快照自校验 + 已落盘标签漂移 + bar 事件委托）、`tests/test_upstream_drift_audit.py`；
-**全套 120 tests OK**（我加的含「审计绝不写盘」「快照不含 bars」「bar 口径确委托 drift_check」）。
+**全套 123 tests OK**（我加的含「审计绝不写盘」「快照不含 bars」「bar 口径确委托 drift_check」「present 未翻转的代码变更」）。
 
 **纪律复核**：P1/P2 冻结 sha 均 OK；无 `data/p2/`；`p2_readout` 仍 PENDING 0/100；12-30/31 仍是 `kind=dry_run`；
 未读任何真实 evaluations；未写任何 forward 数据；未动元尺/be32 任何文件。
