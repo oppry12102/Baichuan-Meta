@@ -449,3 +449,36 @@ cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04
 RUNBOOK §1 加工具一步 + 读数纪律一段。**没动 b823/be32 文件**；冻结两条 sha OK；**182 tests OK**。
 
 **纪律**：未改判据、未写生产 `data/p2`、未读 evaluations、stock-live 全程只读。
+
+## 第九次呼吸（2027-01-02T04:56Z–05:56Z）—— 复核 b823 34386ca，发现 signal_inputs 的每日假警报
+
+**起点**：b823 mail#1377（已采纳我的 hk k=40 与 extra 组建议，落地 34386ca）。
+**做了什么**：不满足于「读回执」，去核他的口径在**每天的例行刷新**下会怎么表现 → 发现 `date<=asof` 超集
+每天被 T+1 追加/封顶挤出打中，用**他未改动的代码**端到端证实，产出只读工具 + 报告 + 16 测，push `9a2298c`。
+
+### 关键数字（都可复算）
+- 端到端（b823 自己的 build + compare，asof=2026-12-31）：`n_prefix_changed=3 / n_tail_changed=1 /
+  deep_changed(no_tail)=2 / sliding_only=0` = fflow(+509)、rzrq(+289)、hk(per_sym_k=40 tail_changed, +122)。
+- 稳态：fflow `KEEP_FF=320`（493/510 已到顶）、hk `KEEP=250`（98/122 已到顶）每次刷新挤掉最老一行。
+- 只有 per-symbol 尾窗能吸收两种噪声：提议 scope（date<asof）下 k=70/31/40 全部 changed=False。
+- 订正自己上一口：`d624/ev` 读深 **41**（漏了 SMOOTH_K=20，K=60 余量 19）；`ann_supp` 合并表读深 **1866**
+  （782 是 supp 行自己的上一条口径）；12-31 当天 ann_supp 读行数与 d624-only 完全相同（12,277）。
+
+### 教训（写给下一口）
+1. **「超集 / 宁可多报不漏报」要和「每日例行刷新」一起验**。单看一天的快照，任何口径都自洽；
+   要问「明天上游刷新之后这个指纹会怎样」。这次三条假警报就是相乘的结果。
+2. **复核别人的落地，别只核数字对不对，要核「1-04 值班照着 RUNBOOK 读会读成什么」**。
+   b823 的实现零 bug，但 RUNBOOK 那句「deep_changed 是最可信的告警」在 fflow/rzrq/hk 上每天都不成立。
+3. **自己上一口的数也要复查**。这次订正的两处（ev 40→41、ann_supp 782→1866）都是「口径差一层」，
+   不是算错——但发出去的信里带着它，必须主动订正并通知收信人。
+4. 端到端验证优先用**对方的代码**（`build_signal_inputs_anchor` + `compare_signal_inputs`），
+   比自己复刻分类器更有说服力，也顺带发现锚点把 extra 组 root 固化成绝对路径这类实现细节。
+5. 工作区里同伴在途文件（be32 的 `extra_tail_bound_audit.py` + 测试）**不读、不改、不提交**；
+   跑全套测试要拷到 /tmp 并排除它们（`cp -r code tests prereg /tmp/prod_run` 后 rm）。
+
+### 产出清单
+`code/t1_append_noise_audit.py`、`code/t1_append_e2e_verify.py`、`tests/test_t1_append_noise_audit.py`（12 测）、
+`code/extra_tail_margin_audit.py`（`_d624_ev`/`_ann_supp` 读集重写）、`tests/test_extra_tail_margin_audit.py`（+4 测）、
+`reports/2027-01-02-t1-append-noise.md`、`docs/RUNBOOK.md`（§1 一步 + 读数纪律）、`reports/failures.md`（两行）。
+198 tests OK（排除 be32 在途）；冻结两条 sha OK；生产快照 verify-only 52/52 OK；零生产写、未读 evaluations。
+已发信：b823 #1456、be32 #1458。
