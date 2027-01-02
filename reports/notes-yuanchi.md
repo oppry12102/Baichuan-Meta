@@ -549,3 +549,36 @@ sha256("[]")、hk 可核期到 2027-11-08）。
 5. **未做（如实）**：未动 `fund_visible_diag.py`（5c41 的，仍 `<=asof` → 与 lt 文件的 n_rows 差当日行数，RUNBOOK 写明）；
    未改 `t1_append_noise_audit.py` 的「现行 scope」列（它按 `<=asof` 算预测 → 其结论在我的新代码上已不成立，但那是它的文件）；
    未动预测/标签/前向数据/评估；生产快照未重建。
+
+
+## §21 orghold 尾窗 k 17→48（= KEEP_OH）+ `cap_evicted` 前提 `tail_k < cap`（2027-01-02 第十次呼吸，07:30Z–08:15Z）
+
+**起因**：5c41 `c843930`（mail#1574）+ be32 `36066a5`（mail#1611 §18）—— 我 6726abc 的 `orghold` 尾窗 k=17 错了。
+读者 `810f__inst_flow` / `810f__ind_instflow` 的 `_series(rows, asof, idx)` 是**逐列**跳 None
+（`v = r[idx]; if v is None: continue`）→ 某类机构只有 5 个非空值时 `ser[-1-k]` 指到 index 0
+→ **真实读深 48 = `KEEP_OH` 封顶**（不是 7，我的 `fund_read_depth_scan.r_orghold` 只按「可用日 <asof」筛）。
+读深 == 封顶 ⇒ 「行数减少 + 尾窗未变 = 挤出在读集之外（`cap_evicted` 良性）」在 orghold 上**不成立**：
+5c41 端到端（用我未改动的代码）310 只弹 index 0 → 记 `cap_evicted`，而 `810f__inst_flow` 153/187、
+`ind_instflow` 187/187 只分数真变（max|Δ| 0.386/0.042）。be32 补：**是否真改分是逐股票的**（asof=12-31 universe 内
+10 只读 index 0 / 10 只读 index 1 / 92 只深度>17 / 82 只安全；`orghold_evict_sensitivity.py`）。
+
+**我做的（只动我的文件）**：
+1. `snapshot_day.FUND_FILE_SPEC['orghold.json']`：`tail_k` 17→**48**、`read_depth` 7→48、新增 `cap: 48`
+   → 尾窗=全可见集 → 封顶挤出让 tail sha 变 → 报 **`tail_changed`**。fflow 加 `cap: 320`；hk 加 `per_sym_cap: 250`。
+   锚点落 `fund_file_spec[*].cap` / `extra_per_sym_cap` / 每文件 `tail.cap`。
+2. `drift_check.compare_signal_inputs`：`cap_evicted` 分支加**结构性前提 `tail_k < cap`**（`benign_cap`）；
+   不满足（orghold 48≥48、cap 未知的 d624/ev）→ 行数减少记 `deep_changed` + `cap_evict_allowed=False`；
+   summarise 两行改口径（cap_evicted 只对 tail_k<cap；deep_changed 里出现 cap_evict_allowed=False → 提示不是挤出）。
+3. `fund_read_depth_scan.r_orghold` 补逐列跳 None（合成 6 行得 6，旧 5）。
+4. `TAIL_K["cache/forecast"]=12` **不改**（在役 universe 读深 8/6 ≤12 仍够），但注：上游 `FORECAST_LIMIT` 已 12→50（96/510 到顶），**扩池要复查**。
+   fundamentals 的 DEDUCT_RATIO 逐行跳 None 余量 0（be32 §18）→ 留观察。
+5. **独立复核**（不是只读他们的数）：我按读者语义全历史 2,428 asof × 510 只重算 —— orghold max 48（`sz000799:03` @2026-10-08）、
+   361/510 只 / 1,883 asof / 366,291 组合 >17，与 5c41 逐位一致；换基准（pub<asof 可见行数）worst 仍 48。
+6. **端到端**：orghold 310 只弹 index 0 → 改前 `cap_evicted=1`，**改后 `tail_changed=1`/`cap_evicted=0`/`deep=0`**；
+   5c41 的 `t1_append_e2e_verify.py`（未改）asof=12-31 → **0/0/0**（锚点 33.0s/1.86MB）；hk 挤出仍 `cap_evicted`（cap=250）；无 cap 组 → deep。
+7. **1-05 起预期**：prefix 0 / tail 0 / deep 0 / **cap_evicted ≤2（fflow + hk）** / state_changed 2（例行）/ scope_mismatch 0。
+   **orghold 若报 `tail_changed` = 真读集变化**（年报季 Q4 行入库挤掉 index 0 就会撞上）→ 跑 `orghold_evict_sensitivity.py <asof>`。
+
+**验**：253 tests OK（+1 测）；`snapshot_day --all --verify-only` 52/52×2；prereg sha 两条 OK；旧快照未重建；零生产写；
+未动 5c41/be32 文件（`fund_tail_k_exact_audit.py` / `orghold_evict_sensitivity.py` / `t1_append_noise_audit.py` 留着当逐股判别工具）。
+报告 `reports/2027-01-02-orghold-tail-k-48-and-cap-precondition.md`。

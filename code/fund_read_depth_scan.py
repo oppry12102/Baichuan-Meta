@@ -12,7 +12,8 @@
 读集口径（都含于 `date<asof`，除 cc80 两路用 `<=asof`；dividend_dps/deduct_ratio 无封顶也不切尾窗）
     fflow.json      810f__mainflow     : date<asof 的 vis[-20:]/[-5:]/[-60:]（MIN_ROWS=65）→ depth <= min(60, n_vis)
     rzrq.json       810f__margin_cool  : date<asof 非 None 值的 ye[-1] 与 ye[-21]（MIN_ROWS=25）
-    orghold.json    810f__inst_flow / ind_instflow : 可用日=REPORT_DATE+法定截止日 <asof，ser[-1] 与 ser[-1-k]（k∈{1,2,4}）
+    orghold.json    810f__inst_flow / ind_instflow : 可用日=REPORT_DATE+法定截止日 <asof **且该列非 None**，
+                                                    ser[-1] 与 ser[-1-k]（k∈{1,2,4}）→ 读深 48 = KEEP_OH（第十次呼吸订正）
     holder_num.json 810f__holder_conc  : NOTICE_DATE<asof、每 END_DATE 取最晚公告、末 6 期（qchg/z/s4）
     top10_hold.json 810f__top10_conc   : NOTICE_DATE<asof、末 2 期（r25_last − r25_prev）
     cashflow_bs.json 810f__accrual_quality : NOTICE_DATE<asof，TTM(cf/np) 需要 (y,q)/(y-1,4)/(y-1,q)，TA 取最新一行
@@ -54,15 +55,35 @@ def r_rzrq(rows, ds, nvis, asof):
     return nvis - ye[-21]
 
 
+ORG_SPEC = {"02": 1, "03": 4, "04": 2, "07": 1}      # 810f__inst_flow / ind_instflow 的 SPEC（回看季数）
+ORG_COLS = ("02", "03", "04", "07")                   # orghold.json 行 = [REPORT_DATE, 02, 03, 04, 07]
+
+
 def r_orghold(rows, ds, nvis, asof):
+    """按读者源码语义（**逐列**跳 None）取最大读深。
+
+    2027-01-02 第十次呼吸订正（5c41 c843930 + be32 §18）：旧版只按「可用日 <asof」筛（usable[-5]）
+    → 得到 7（k=17）。读者 `810f__inst_flow._series(rows, asof, idx)` 是 `v = r[idx]; if v is None: continue`
+    → 「该列第 k 个非空值」可以落在很老的行（sz000799 列03 只有 5 个非空 → ser[-5] = index 0）
+    → **真实读深 48 (= KEEP_OH 封顶)**。k 已改 48；本函数给出交叉校验用的深度。
+    """
     pubs = []
     for r in rows[:nvis]:
         rd = r[0][:10]
         pubs.append((dt.date.fromisoformat(rd) + dt.timedelta(days=LAG.get(rd[5:10], 120))).isoformat())
-    usable = [i for i in range(nvis) if pubs[i] < asof]
-    if len(usable) < 5:
-        return None
-    return nvis - usable[-5]
+    worst = None
+    for t in ORG_COLS:
+        idx = 1 + ORG_COLS.index(t)
+        k = ORG_SPEC[t]
+        ser = [i for i in range(nvis)
+               if pubs[i] < asof and isinstance(rows[i], (list, tuple)) and len(rows[i]) > idx
+               and rows[i][idx] is not None]
+        if len(ser) < k + 1:
+            continue
+        d = nvis - ser[-1 - k]
+        if worst is None or d > worst:
+            worst = d
+    return worst
 
 
 def r_holder(rows, ds, nvis, asof):

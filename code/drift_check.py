@@ -487,12 +487,21 @@ def compare_signal_inputs(snap_dir, src, asof):
                             # 尾窗未变」时，被挤掉的行全在尾窗之外 = 信号读集没动（fflow KEEP_FF=320 挤出
                             # 深度 320 那行、hk KEEP=250 挤出深度 250 那根）→ 记 cap_evicted，不冒充 deep_changed。
                             # 只报事实、不进 drift 判定；若尾窗也变了则走上面的 tail_changed（那才可能是读集变了）。
+                            #
+                            # 2027-01-02 第十次呼吸（5c41 c843930 + be32 §18）：**结构性前提 tail_k < cap**。
+                            # 「行数减少 + 尾窗未变 ⇒ 被挤掉的行全在信号读集之外」隐含假设该文件有行数封顶
+                            # 且尾窗在封顶之内。orghold.json 不满足：读者逐列跳 None → 读深 48 = KEEP_OH 封顶
+                            # （tail_k 已改 48 = 整可见集 → 挤出会改 tail sha → 走 tail_changed，不到这里）；
+                            # 对 cap 未知的组（d624/ev 等无 cap 字段）也不许判 cap_evicted → 记 deep_changed（保守）。
                             ar = wp.get("n_rows")
                             lr = (got or {}).get("n_rows")
+                            kk = wt.get("per_sym_k") if wt.get("per_sym_k") is not None else wt.get("k")
+                            cap_ = wt.get("cap")
+                            benign_cap = isinstance(cap_, int) and isinstance(kk, int) and kk < cap_
                             if rel in WINDOW_EVICTS_BENIGN and isinstance(ar, int) \
                                     and isinstance(lr, int) and lr < ar:
                                 sc += 1
-                            elif isinstance(ar, int) and isinstance(lr, int) and lr < ar:
+                            elif isinstance(ar, int) and isinstance(lr, int) and lr < ar and benign_cap:
                                 ce += 1
                                 if len(out["cap_evicted"]) < 40:
                                     out["cap_evicted"].append({
@@ -500,7 +509,8 @@ def compare_signal_inputs(snap_dir, src, asof):
                                         "anchor_n_rows": ar, "live_n_rows": lr,
                                         "anchor_tail_sha": wt.get("sha256"),
                                         "live_tail_sha": gt.get("sha256"),
-                                        "per_sym_k": wt.get("per_sym_k")})
+                                        "per_sym_k": wt.get("per_sym_k"),
+                                        "cap": cap_})
                             else:
                                 dc += 1
                                 if len(out["deep_changed"]) < 40:
@@ -508,7 +518,9 @@ def compare_signal_inputs(snap_dir, src, asof):
                                         "dir": rel, "file": name,
                                         "anchor_n_rows": ar, "live_n_rows": lr,
                                         "anchor_prefix_sha": wp.get("sha256"),
-                                        "live_prefix_sha": (got or {}).get("sha256")})
+                                        "live_prefix_sha": (got or {}).get("sha256"),
+                                        "cap_evict_allowed": bool(benign_cap),
+                                        "tail_k": kk, "cap": cap_})
                     else:
                         # 锚点没有尾窗（d624/ann 改用全可见历史前缀；cache/fund 逐 symbol 可见行）：
                         # 前缀变 = 信号看得见的行被改/删/补 → 记 deep_changed（no_tail=True）。
@@ -652,11 +664,14 @@ def summarise(res):
                      f"整文件变化 {si['n_file_changed']} 个（{per}），现缺 {si['n_missing_now']}，"
                      f"新增 {si['n_new_since']}")
         if si.get("n_cap_evicted"):
-            lines.append(f"    cap_evicted {si['n_cap_evicted']} 个：有 per-symbol 尾窗的组里行数减少、"
-                         f"尾窗未变 → 被挤掉的行全在信号读集之外（封顶挤出，不是读集变了）")
+            lines.append(f"    cap_evicted {si['n_cap_evicted']} 个：有 per-symbol 尾窗且 **tail_k < cap** 的组里"
+                         f"行数减少、尾窗未变 → 被挤掉的行全在信号读集之外（封顶挤出，不是读集变了）")
             for x in (si.get("cap_evicted") or [])[:5]:
                 lines.append(f"      {x['dir']}/{x['file']}: 行数 {x['anchor_n_rows']}→{x['live_n_rows']} "
-                             f"per_sym_k={x.get('per_sym_k')} 尾窗 sha 未变")
+                             f"per_sym_k={x.get('per_sym_k')} cap={x.get('cap')} 尾窗 sha 未变")
+        if any(x.get("cap_evict_allowed") is False for x in (si.get("deep_changed") or [])):
+            lines.append("    注意：有 deep_changed 来自 tail_k >= cap 或无 cap 的组（orghold / 无封顶文件）→ "
+                         "行数减少就是读集可能变了（不是封顶挤出）")
         if si.get("n_state_changed"):
             lines.append(f"    state_changed {si['n_state_changed']} 个：无行对象的状态文件（如 ann_supp_state.json "
                          f"covered_through）整对象 sha 变了（去易变字段）→ 只报事实")

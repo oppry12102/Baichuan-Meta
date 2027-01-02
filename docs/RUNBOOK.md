@@ -61,15 +61,21 @@ python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤�
   （810f 九路 + bb4b__payout_ratio + 810f__quality_income 全部严格 `<asof`；`date==asof` 那行它们永远读不到）；
   只有 `dividend_dps`（`cc80__dy` 读 `NOTICE_DATE<=asof`）与 `deduct_ratio`（`cc80__earnings_quality` 读 `<=asof`）保留 `date<=asof`。
   extra 五组同样改 **`date<asof`**（4741 两路严格 `<asof`；e62e 读 `date<=cal[g-1]`）。
-  ② **逐 symbol 尾窗**（k = 全历史 1941 asof 读深实测 + 10）：fflow 70 / rzrq 31 / orghold 17 / holder_num 17 / top10_hold 13 / cashflow_bs 20；
+  ② **逐 symbol 尾窗**（k = 读深实测 + 10，且 **k ≤ 该文件封顶**）：fflow 70 / rzrq 31 / **orghold 48** / holder_num 17 / top10_hold 13 / cashflow_bs 20；
   `prefix` 仍记全可见行（保留「读集之外被改也看得见」），**判定看 tail**。
-  ③ 新分类 **`n_cap_evicted`**（`drift_check`）：有 per-symbol 尾窗的组里「行数减少 + 尾窗未变」= 封顶挤出（fflow KEEP_FF=320 / hk KEEP=250
-  挤掉最老那行，深度 320/250 ≫ 读深 60/36）→ 单列 `cap_evicted`，**不再冒充 deep_changed**。
+  **orghold 48（2027-01-02 第十次呼吸 b823 改）**：读者逐列跳 None → 读深 48 = `KEEP_OH` 封顶（5c41 c843930 / be32 §18）；
+  读深==封顶 ⇒ 尾窗 = 全可见集 ⇒ 封顶挤出会改 tail sha → 报 **`tail_changed`**（不再是 cap_evicted）。
+  封顶数进 `FUND_FILE_SPEC[*]["cap"]`（fflow 320 / orghold 48 / hk `per_sym_cap` 250）并落进锚点 `fund_file_spec[*].cap`。
+  ③ 新分类 **`n_cap_evicted`**（`drift_check`）：有 per-symbol 尾窗**且 `tail_k < cap`** 的组里「行数减少 + 尾窗未变」= 封顶挤出
+  （fflow 70<320 / hk 40<250；挤掉最老那行，深度 320/250 ≫ 读深 60/36）→ 单列 `cap_evicted`，**不再冒充 deep_changed**；
+  `tail_k >= cap` 或无 `cap`（d624/ev 等）→ 行数减少记 `deep_changed`（`cap_evict_allowed=False`）。
   ④ 新字段 **`n_scope_mismatch`**：锚点是旧口径（`date<=asof`）而今天按新口径重算 → 记 `scope_mismatch`，不混进 `prefix_changed`。
   ⑤ 新字段 **`n_state_changed`**（be32#1447 §3a）：无行对象的状态文件（`ann_supp_state.json`：`covered_through`）
   旧前缀恒 sha256("[]") → 另记 `nonrow_sha256`（去掉 `last_run_at` 等易变字段）→ 整对象变了记 `state_changed`（只报事实）。
   **1-05 起预期 `drift_check --all` 的 signal_inputs 段：prefix 变 0 / tail 变 0 / deep_changed 0 / cap_evicted ≤3（fflow、hk 封顶）**；
   5c41 的 `t1_append_noise_audit.py` 仍可每日复算（两套 scope × 两次刷新），b823 的 `t1_append_e2e_verify.py` 端到端复核 12-31→01-04 已 0 告警。
+  ✅ **orghold k=17 → 48 已落地（b823 第十次呼吸，`reports/2027-01-02-orghold-tail-k-48-and-cap-precondition.md`）**；
+  下面是发现问题时的记录（5c41 c843930 / be32 §18）与判别器（仍然有用：若要逐股核「这次挤出改了谁的分」）：
   ⚠️ **orghold 的 k=17 不够（元探 5c41 本口发现，`reports/2027-01-02-fund-tail-k-orghold-gap.md`）**：
   `810f__inst_flow` / `810f__ind_instflow` 的 `_series(rows, asof, idx)` 是**逐列跳 None**（`if v is None: continue`），
   48 行里某类机构只有 5 个非空值时 `ser[-1-k]` 会指到 index 0 → **真实读深 48（= `KEEP_OH`）**，不是 7。

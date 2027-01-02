@@ -134,9 +134,10 @@ EXTRA_INPUT_GROUPS = {
     # hk_qfq_recent：122 只 H 股同文件、每 code 最多 250 根、每天重写 → 必须 per-code 尾窗。
     # k=40（5c41 多 asof 扫描：全期深度 max 36 = 2026-10-08 00168，H 股在 A 股休市日也有行；
     # be32 §15 的 k=30 只在天数正好时 0 漏，249 个 asof 里 149 个有漏、8.16% 读行）。
+    # per_sym_cap=250（e62e refresh_ah_snapshot.py KEEP=250）：tail 40 < 250 → cap_evicted 允许。
     "signals/e62e__ah_premium_chg/local_state": {"root": "__src__signals/e62e__ah_premium_chg/local_state",
                                                  "key": "date@dates", "per_sym_tail_k": 40,
-                                                 "scope": "lt"},
+                                                 "per_sym_cap": 250, "scope": "lt"},
 }
 SIGNAL_INPUTS_NOT_COVERED = ["信号联网取数（如 e62e__ah_premium_chg 的 H 股腾讯行情）"]
 # 只对行结构明确的两类目录做「点时前缀」指纹：只哈希 date <= asof 的行 = 信号在 asof 日可能读到的全部历史。
@@ -154,6 +155,8 @@ PREFIX_SPEC = {"cache/val": "date", "cache/forecast": "NOTICE_DATE",
 #   forecast 12 ← 2ea3 WINDOW=60 / 3f5d WINDOW=40 交易日；be32 实测任意 60 交易日窗内可见行数
 #                  max 11（sz001246 @ 2026-09-29）→ 9 的余量为 0，抬到 12（= fetch limit）
 #   fundamentals: 见 TAIL_KEYS（NOTICE_DATE≠REPORTDATE，单键尾窗盖不住读集，be32#1236 §14）
+# 2027-01-02 第十次呼吸注（be32 §18）：上游 src/fund_refresh.py 的 FORECAST_LIMIT 已从 12 改为 50
+# （96/510 文件到顶 50 行）；在役 universe 读深实测 8/6 ≤ 12 仍够，但**扩池时要复查**（k=12 不再是 limit）。
 TAIL_K = {"cache/val": 132, "cache/forecast": 12}
 # 多键尾窗（2027-01-02 第六次呼吸，be32#1236 / 5c41#1252 指出）：cache/fundamentals 的
 # NOTICE_DATE **不唯一**（200 文件里 89 个有同日并列，最多 6 行=同日披露多期），而读它的三路信号
@@ -193,16 +196,27 @@ FUND_VISIBLE_DIRS = ("cache/fund",)
 #       inst_flow/ind_instflow 按「可用日 < asof」）。**例外**：cc80__dy 读 `NOTICE_DATE <= asof`（365 天窗）、
 #       cc80__earnings_quality 读 `nd <= asof` → dividend_dps / deduct_ratio 仍用 `date<=asof`
 #       （否则会漏掉 asof 当日公告的派息档 / 财报档）。
-#   ② per-symbol 尾窗（k = 读深实测 + 10）：全历史 1941 个交易日 asof × 510 只扫描得到的**读深最大值**：
-#      fflow 60（2025-12-15 bj920185）/ rzrq 21 / orghold 7 / holder_num 7 / top10_hold 3 / cashflow_bs 10
-#      → k = 70 / 31 / 17 / 17 / 13 / 20。这样「T+1 追加」在 `<asof` 口径下不可见、
-#      「封顶挤出（fflow KEEP_FF=320 / orghold KEEP_OH=48，挤出的是 320/48 深度那行）」落在尾窗之外
+#   ② per-symbol 尾窗（k = 读深实测 + 10，且 k <= 该文件封顶）：全历史 asof × 510 只扫描得到的**读深最大值**：
+#      fflow 60（2025-12-15 bj920185）/ rzrq 21 / holder_num 7 / top10_hold 3 / cashflow_bs 10
+#      → k = 70 / 31 / 17 / 13 / 20。这样「T+1 追加」在 `<asof` 口径下不可见、
+#      「封顶挤出（fflow KEEP_FF=320，挤出的是 320 深度那行）」落在尾窗之外
 #      → drift_check 分类为 cap_evicted（行数减少=挤出），不再冒充 deep_changed 告警。
+#   ②b **orghold.json 例外（2027-01-02 第十次呼吸；5c41 c843930 + be32 §18）**：810f__inst_flow /
+#      ind_instflow 的 `_series(rows, asof, idx)` 是**逐列**跳 None（`v = r[idx]; if v is None: continue`）
+#      → 某类机构只有 5 个非空值时 `ser[-1-k]` 指到 index 0 → **真实读深 48 = KEEP_OH 封顶**（不是 7）。
+#      读深 == 封顶 ⇒「行数减少 + 尾窗未变 = 挤出在读集之外」这个断言**不成立**（挤掉的 index 0 可能就是读行）。
+#      → orghold 的 tail_k 取 **48（= KEEP_OH）**：尾窗 = 全可见集，**封顶挤出让 tail sha 变 → tail_changed**
+#      （不再被记成 cap_evicted）；`cap` 字段落进锚点，drift_check 的 cap_evicted 只有 `tail_k < cap` 才允许
+#      （fflow 70<320 ✔、hk 40<250 ✔）。
 #      dividend_dps / deduct_ratio 无封顶、读者用 `<=asof` → 不切尾窗（全可见前缀），任何可见行变都是真告警。
 FUND_FILE_SPEC = {
-    "fflow.json": {"scope": "lt", "tail_k": 70, "read_depth": 60, "readers": ["810f__mainflow"]},
-    "rzrq.json": {"scope": "lt", "tail_k": 31, "read_depth": 21, "readers": ["810f__margin_cool"]},
-    "orghold.json": {"scope": "lt", "tail_k": 17, "read_depth": 7,
+    "fflow.json": {"scope": "lt", "tail_k": 70, "read_depth": 60, "cap": 320,
+                   "readers": ["810f__mainflow"]},
+    "rzrq.json": {"scope": "lt", "tail_k": 31, "read_depth": 21, "cap": None,
+                  "readers": ["810f__margin_cool"]},
+    # orghold：读深 48 == KEEP_OH 封顶（逐列跳 None）→ tail_k 取 48（尾窗=全可见集），
+    # 封顶挤出报 tail_changed；cap 落进锚点供 drift_check 做「tail_k < cap 才许 cap_evicted」的结构前提。
+    "orghold.json": {"scope": "lt", "tail_k": 48, "read_depth": 48, "cap": 48,
                      "readers": ["810f__inst_flow", "810f__ind_instflow"]},
     "holder_num.json": {"scope": "lt", "tail_k": 17, "read_depth": 7, "readers": ["810f__holder_conc"]},
     "top10_hold.json": {"scope": "lt", "tail_k": 13, "read_depth": 3,
@@ -362,8 +376,9 @@ def fund_visible_prefix(path, rel, asof, spec=None):
         tbody = json.dumps(sorted(tail_entries.items()), ensure_ascii=False, separators=(",", ":"))
         out["tail"] = {"per_sym_k": tail_k, "sha256": sha256_file_str(tbody),
                        "n_rows": t_rows, "n_syms": len(tail_entries), "last_date": t_last,
+                       "cap": spec.get("cap"),
                        "scope": f"per-symbol last {tail_k} rows with {cmp_txt} "
-                                f"(cache/fund; k=读深实测+10; rows sorted by (date, content))"}
+                                f"(cache/fund; k=读深实测+10 且 <= 封顶; rows sorted by (date, content))"}
     return out
 
 
@@ -525,6 +540,7 @@ def extra_input_prefix(path, group, asof):
         tbody = json.dumps([p[1] for p in tail], ensure_ascii=False, sort_keys=True,
                            separators=(",", ":"))
         out["tail"] = {"k": None, "per_sym_k": pk, "sha256": sha256_file_str(tbody),
+                       "cap": spec.get("per_sym_cap"),
                        "n_rows": len(tail), "n_syms": len(bys),
                        "first_date": min((p[0] for p in tail), default=None),
                        "last_date": max((p[0] for p in tail), default=None),
@@ -561,10 +577,11 @@ def build_signal_inputs_anchor(src, asof):
            "extra_tail_k": {k: v.get("tail_k") for k, v in EXTRA_INPUT_GROUPS.items()},
            "extra_scope": {k: (v.get("scope") or "le") for k, v in EXTRA_INPUT_GROUPS.items()},
            "fund_file_spec": {k: {"scope": v["scope"], "tail_k": v.get("tail_k"),
-                                  "read_depth": v.get("read_depth"),
+                                  "read_depth": v.get("read_depth"), "cap": v.get("cap"),
                                   "readers": v.get("readers")}
                               for k, v in sorted(FUND_FILE_SPEC.items())},
            "extra_per_sym_tail_k": {k: v.get("per_sym_tail_k") for k, v in EXTRA_INPUT_GROUPS.items()},
+           "extra_per_sym_cap": {k: v.get("per_sym_cap") for k, v in EXTRA_INPUT_GROUPS.items()},
            "fund_visible_dirs": list(FUND_VISIBLE_DIRS),
            "window_evicts_benign": list(WINDOW_EVICTS_BENIGN),
            "not_covered": list(SIGNAL_INPUTS_NOT_COVERED), "dirs": {}, "n_files": 0}

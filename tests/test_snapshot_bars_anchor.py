@@ -569,6 +569,59 @@ class BarsAnchorTests(unittest.TestCase):
         r2 = dc_.compare_signal_inputs(str(snaps / self.asof), str(self.src), self.asof)
         self.assertGreaterEqual(r2["n_tail_changed"], 1)
 
+    def test_orghold_tail_k_equals_cap_and_cap_evicted_needs_tail_lt_cap(self):
+        """2027-01-02 第十次呼吸（5c41 c843930 + be32 §18）：
+        orghold 读者逐列跳 None → 读深 48 = KEEP_OH 封顶 → tail_k 改 48（= cap）；cap 进锚点；
+        「封顶挤出」在 orghold 上必须走 tail_changed（tail_k == cap → 尾窗=全可见集），
+        cap_evicted 只有 tail_k < cap 才许（fflow 70<320）。"""
+        import hashlib as _h
+        from code import drift_check as dc_
+        from code.snapshot_day import FUND_FILE_SPEC, fund_visible_prefix
+        oh = FUND_FILE_SPEC["orghold.json"]
+        self.assertEqual(oh["tail_k"], 48)
+        self.assertEqual(oh["read_depth"], 48)
+        self.assertEqual(oh["cap"], 48)
+        self.assertEqual(FUND_FILE_SPEC["fflow.json"]["cap"], 320)
+        self.assertLess(FUND_FILE_SPEC["fflow.json"]["tail_k"], FUND_FILE_SPEC["fflow.json"]["cap"])
+        snaps = self.root / "snaps_oh"
+        (snaps / self.asof).mkdir(parents=True)
+        fp = self.src / "cache" / "fund" / "orghold.json"
+        # 3 个季度的行（< 48，尾窗=全可见集）
+        rows = [["2026-03-31", 0.5, 1.0, 2.0, 3.0],
+                ["2026-06-30", None, 1.0, 2.0, 3.0],
+                ["2026-09-30", 0.6, 1.0, 2.0, 3.0]]
+        _w(fp, {"generated": "2027-01-02", "oh": {"sh600000": rows}})
+        pre = fund_visible_prefix(str(fp), "cache/fund", self.asof)
+        self.assertEqual(pre["tail"]["per_sym_k"], 48)
+        self.assertEqual(pre["tail"]["cap"], 48)
+        anchor = {"asof": self.asof, "created_at_utc": "x", "not_covered": [], "dirs": {
+            "cache/fund": {"available": True, "files": {"orghold.json": {
+                "sha256": _h.sha256(fp.read_bytes()).hexdigest(), "prefix": pre}}}}}
+        _w(snaps / self.asof / "signal_inputs_anchor.json", anchor)
+        # 弹掉最老一行（= 挤出）→ 尾窗（全可见）也变了 → tail_changed，不是 cap_evicted
+        _w(fp, {"generated": "2027-01-05", "oh": {"sh600000": rows[1:]}})
+        r = dc_.compare_signal_inputs(str(snaps / self.asof), str(self.src), self.asof)
+        self.assertEqual(r["n_cap_evicted"], 0)
+        self.assertEqual(r["n_prefix_deep_changed"], 0)
+        self.assertGreaterEqual(r["n_tail_changed"], 1)
+        self.assertEqual(r["tail_changed"][0]["file"], "orghold.json")
+        # 结构性反例：锚点 cap 未知（None）→ 行数减少但尾窗未变时不许 cap_evicted，记 deep_changed
+        _w(fp, {"generated": "2027-01-02", "oh": {"sh600000": rows}})
+        pre_live = fund_visible_prefix(str(fp), "cache/fund", self.asof)
+        old_tail = dict(pre_live["tail"]); old_tail["cap"] = None
+        old_tail["sha256"] = pre_live["tail"]["sha256"]
+        pre_old = dict(pre_live); pre_old["tail"] = old_tail
+        # 锚点 n_rows 大 1、尾窗 sha 相同、cap=None → 行数减少但 cap 未知 → deep_changed
+        pre_old = dict(pre_old); pre_old["n_rows"] = pre_live["n_rows"] + 1
+        pre_old["sha256"] = "0" * 64          # 前缀 sha 不同、尾窗 sha 相同、cap 未知
+        anchor["dirs"]["cache/fund"]["files"]["orghold.json"]["prefix"] = pre_old
+        anchor["dirs"]["cache/fund"]["files"]["orghold.json"]["sha256"] = "0" * 64
+        _w(snaps / self.asof / "signal_inputs_anchor.json", anchor)
+        r2 = dc_.compare_signal_inputs(str(snaps / self.asof), str(self.src), self.asof)
+        self.assertEqual(r2["n_cap_evicted"], 0)
+        self.assertEqual(r2["n_prefix_deep_changed"], 1)
+        self.assertFalse(r2["deep_changed"][0]["cap_evict_allowed"])
+
     def test_scope_mismatch_is_not_counted_as_prefix_changed(self):
         """旧锚点（无 date_cmp = le）对上新口径（lt）→ 记 scope_mismatch，不算 prefix_changed（口径差不是修订）。"""
         import hashlib as _h
