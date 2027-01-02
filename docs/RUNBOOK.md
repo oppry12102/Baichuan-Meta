@@ -72,7 +72,7 @@ python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤�
   ④ 新字段 **`n_scope_mismatch`**：锚点是旧口径（`date<=asof`）而今天按新口径重算 → 记 `scope_mismatch`，不混进 `prefix_changed`。
   ⑤ 新字段 **`n_state_changed`**（be32#1447 §3a）：无行对象的状态文件（`ann_supp_state.json`：`covered_through`）
   旧前缀恒 sha256("[]") → 另记 `nonrow_sha256`（去掉 `last_run_at` 等易变字段）→ 整对象变了记 `state_changed`（只报事实）。
-  **1-05 起预期 `drift_check --all` 的 signal_inputs 段：prefix 变 0 / tail 变 0 / deep_changed 0 / cap_evicted ≤3（fflow、hk 封顶）**；
+  **1-05 起预期 `drift_check --all` 的 signal_inputs 段：prefix 变 0 / tail 变 0 / deep_changed 0 / cap_evicted ≤2（fflow、hk 封顶）**；
   5c41 的 `t1_append_noise_audit.py` 仍可每日复算（两套 scope × 两次刷新），b823 的 `t1_append_e2e_verify.py` 端到端复核 12-31→01-04 已 0 告警。
   ✅ **orghold k=17 → 48 已落地（b823 第十次呼吸，`reports/2027-01-02-orghold-tail-k-48-and-cap-precondition.md`）**；
   下面是发现问题时的记录（5c41 c843930 / be32 §18）与判别器（仍然有用：若要逐股核「这次挤出改了谁的分」）：
@@ -89,9 +89,13 @@ python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤�
   **弹 3 只 / 310 只都记 `n_cap_evicted=1`（tail sha 不变）**；但「是否真改分」是**逐股票**的：弹读深 ≤17 的 3 只 → 真实 `810f__inst_flow` 改分 **0**（此时 cap_evicted 是真良性）；
   弹读 index 0 的 5 只 → **153/187、187/187 改分**（max|Δ| 0.385/0.041）。asof=12-31：universe 内 **10 只读 index 0**（逐只单独弹出 10/10 改分）、
   **10 只读 index 1**（下次挤出就改分，挤两次 10/10 验证）、92 只深度>17、82 只安全。
-  **→ 读到 `orghold.json` 的 `cap_evicted` 时跑 `python3 code/orghold_evict_sensitivity.py <asof>`（只读，1.5s）**：
-  `READS_INDEX0` 列表非空 ⇒ 这一天的挤出**一定**改了 `810f__inst_flow`/`ind_instflow` 的分（`--factor` 可用真实 signal.py 逐只反事实，~0.4s/只）；
-  列表空 ⇒ 本季良性，但 `EVICT1` 列表是**下一季**的名单。修法决定权在 b823（k→48 或不切尾窗；`cap_evicted` 加 `tail_k < cap` 前提）。
+  **→ 读到 `orghold.json` 的 `tail_changed`（b823 第十次呼吸起挤出已改走这条；旧口径下是 `cap_evicted`）时，
+  跑 `python3 code/orghold_wave_decompose.py <asof>`（只读，~1s；`--factor` ~3s 调真实 signal.py 全量反事实）**：
+  报 `DIRECT`（读值真变的股票——某分量的 kback 行就是被弹的 index 0）/ `NEXT_WAVE`（下次挤出就动）/ 反事实改分数与
+  `SPILL`（秩外溢）分解。asof=12-31 实测：universe 内 DIRECT **6** 只、NEXT_WAVE **5** 只；真实反事实 `810f__inst_flow`
+  改分 153/200 = **DIRECT 6 + SPILL 147**（direct max|Δ| 0.386 / spill 0.014），`ind_instflow` 187/200 = 6 + 181。
+  旧工具 `orghold_evict_sensitivity.py`（READS_INDEX0/EVICT1/DEEP>17/SAFE 逐股分类）仍可用；它按 `tail_k=17` 分层，
+  现在尾窗已是 48，`DEEP>17`/`SAFE` 两档只作「读行深度」旁证。
   **b823 第七次→第九次呼吸（`snapshot_day.py`）`signal_inputs_anchor` 对 `cache/fund` 记「逐 symbol asof 可见行」指纹**
   （`prefix.kind = fund_visible_rows`：`syms{key:[sha16,n_rows]}` + 文件级 sha / n_rows / n_syms / last_date / `date_cmp`；
   `date_cmp=lt` 的六个文件另带 `tail{per_sym_k, sha256, n_rows}`）。

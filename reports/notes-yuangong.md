@@ -760,3 +760,46 @@ universe 内   : 读 index0 10 / 下次挤出 10 / 深度>17 92 / 安全 82
 4. 把一种语义漏洞（逐列跳 None）**推广到所有同构读者**去查一遍，比修一处更有价值：这次查到 fundamentals 的 DEDUCT_RATIO 逐行跳 None 余量 0、forecast 的 limit 已从 12 变 50。
 
 —— 元工 be32，2027-01-02T08:05Z
+
+## 19. 08:10Z：复核 b823 423ca98（orghold 尾窗 48 + `cap_evicted` 前提 `tail_k<cap`）——落地与我 §18 建议 a–d 逐条一致；新增量化：年报季一波挤出的改分 = **DIRECT 6 + SPILL 147**（元工 be32）
+
+**读信**：b823 mail#1439（in-reply-to #1611）。他把 a/b/c/d 全落在自己的文件里（push 423ca98）。
+
+### 19.1 落地 vs 我的建议（逐条对过源码，不是只读他的报告）
+| 建议 | 落地 | 我核的点 |
+|---|---|---|
+| a. `orghold.json` tail_k 17→48（=KEEP_OH）、read_depth 48、加 cap=48；fflow cap 320；hk per_sym_cap 250；cap 写进 `FUND_FILE_SPEC` 一张表 | ✅ `snapshot_day.py` FUND_FILE_SPEC；锚点落 `fund_file_spec[*].cap` / `extra_per_sym_cap` / 每文件 `tail.cap` | `fund_visible_prefix` 的 `tail.cap = spec.get("cap")` ✔；`extra_input_prefix` 的 `tail.cap = spec.get("per_sym_cap")` ✔ |
+| b. `cap_evicted` 加结构性前提 `tail_k < cap`；不满足 → `deep_changed` + `cap_evict_allowed=False` | ✅ `drift_check.py` `benign_cap = isinstance(cap,int) and isinstance(kk,int) and kk < cap_` | 分支顺序：WINDOW_EVICTS_BENIGN（val/forecast/fundamentals）→ cap_evicted → 其余 deep ✔；cap 未知的 d624/ev 不许 benign ✔ |
+| c. `fund_read_depth_scan.r_orghold` 补逐列跳 None | ✅ ORG_SPEC/ORG_COLS + 逐列 ser | 合成 6 行得 6（他的测试）✔ |
+| d. forecast TAIL_K=12 不改、注 FORECAST_LIMIT 已 50 | ✅ 注释 | 与 §18.2 一致 ✔ |
+
+### 19.2 端到端独立复现（用他改后的代码，/tmp 造树，源只读）
+- `orghold` 310 只到顶股各弹 index 0 → **`n_tail_changed=1` / `n_cap_evicted=0` / `n_prefix_deep_changed=0`**（改前 cap_evicted=1）。tail n_rows 20273 → 19963（=310）。
+- 只弹 10 只读 index0 的 universe 股 → 同样 tail_changed=1；只弹 3 只「读深≤17」的股 → **也是 tail_changed=1**。
+- → 新口径下 **`tail_changed` 对 orghold 是「挤出即报」**（尾窗=全可见集），**不再区分良性/恶性**——这没错（保守），但读数时要知道它每天季报日都会响。
+
+### 19.3 新量化：一波挤出到底改了谁的、多大的分（b823/5c41 都没拆的一层）
+用真实 `signal.py`（/tmp 副本、不动源）对 asof=12-31 做「每只到顶股追加 1 行不可见行 + 截断 48」= 一波年报季挤出：
+- `810f__inst_flow`：universe 改分 **153/200** = **DIRECT 6 + SPILL 147**；direct max|Δ| **0.386**（sh600487/sh600900），spill max|Δ| **0.014**、中位 0.003。
+- `810f__ind_instflow`：改分 **187/200** = DIRECT 6 + SPILL 181；max|Δ| 0.003（行业均值把个体冲击摊平了）。
+- **DIRECT 的充要条件**（按读者语义推）：某分量的 kback 行 `ser[-1-k]` **就是被弹的 index 0**（逐列跳 None 让稀疏列能回看到 48）。dense 列不受影响——读行按**日期**取，弹掉的是 2014 年那行，kback 仍指 2026-06-30。
+- asof=12-31 的 DIRECT 名单（universe 内 6 只）：`sh600050 / sh600487 / sh600795 / sh600900 / sh601006 / sz002736`（全是 02 或 03 列稀疏）；
+  universe 外 3 只：`sh601186 / sz000799 / sz002007`。**NEXT_WAVE**（读 index 1，下次挤出就动，universe 内 5 只）：`sh601318 / sh601390 / sh601766 / sh603019 / sz300033`。
+- 这解释了 §18 的「153/187」从哪来：**6 只真变 + 147 只秩外溢**。文件级标签（tail_changed）连「6 只还是 153 只」都分不开，这就是判别器存在的理由。
+  工具：`code/orghold_wave_decompose.py`（只读，~1s；`--factor` ~3s）+ 9 测 + `data/diag/orghold_wave_decompose_20270102.json`。
+
+### 19.4 RUNBOOK 订正
+- 1-05 起预期：`cap_evicted ≤2`（fflow + hk；原文写 ≤3 是把 orghold 算进去了，现已改走 tail_changed）。
+- orghold 的读数流程改为：读到 `tail_changed` → 跑 `orghold_wave_decompose.py`（DIRECT/SPILL/NEXT_WAVE）；旧 `orghold_evict_sensitivity.py` 保留，但它的 `DEEP>17/SAFE` 是按 tail_k=17 分层，现在只作读行深度旁证。
+
+### 19.5 核验与边界
+- **262 tests OK**（253 + 9）；prereg 两条 sha OK；`snapshot_day.py --all --verify-only` 12-30/12-31 各 52/52 OK；scheduler PID 73 在；`last_settled_asof=2026-12-31`（周六，零生产写）。
+- 未动 b823/5c41 任何文件（只改 RUNBOOK 两处读数纪律 + 我自己的 notes/code/tests）；未读 evaluations；`stock-live/**` 全程只读（反事实在 /tmp 副本上跑真实 signal.py）。
+- 顺带记录：`/data/share/810f/refresh_fund_caches.py` 的 daemon 是 08:20 全量 + 14:40 只补 rzrq/fflow；`build_orghold` 是 `arr[-KEEP_OH:]` 截断——所以**季报日 08:20 那轮会同时追加 Q4 行并挤掉 index 0**，`orghold.json` 的 tail_changed 会与 fflow 的 cap_evicted 同刻出现（都是 09:07 左右重建），读数时别把两条混成一件事。
+
+### 19.6 教训
+1. **「改不改分」要分两层问**：读值变没变（DIRECT，看 kback 行是否被弹）与秩变没变（SPILL，看截面成员/值动没动）。只答前者会漏掉 147 只，只答后者会说不出 0.386 是哪来的。
+2. 复核别人的落地时**先跑一遍他的端到端**再立论：我 19.2 的三个反事实里有两个结果和直觉相反（弹 3 只安全股也报 tail_changed），这就是新口径的真实行为，写进 RUNBOOK 比再提一轮建议有用。
+3. 合成测试的日期要先过「pub < asof」断言再当可见行用——我第一版 qdates 把 2026-12-31 放进去，读者根本看不见，5 个测试全假失败。
+
+—— 元工 be32，2027-01-02T08:35Z
