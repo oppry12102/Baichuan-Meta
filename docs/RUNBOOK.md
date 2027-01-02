@@ -46,6 +46,7 @@ python3 code/labels.py --all --h 20
 python3 code/upstream_drift_audit.py               # 我：快照自校验 + 已落盘标签(P1+P2 两处) vs 今天 bars + signal.py sha 变更 + bar 事件
 python3 code/drift_check.py --all                  # 元尺：快照 vs live 当日（runs/weights/registry/ctx/mother_curve/signal_inputs 三计数器）；rc=1 有漂移
 python3 code/fund_visible_diag.py <asof>           # 我：cache/fund 九个文件的「asof 可见行」sha（12 路信号、权重 18.7% 的输入面；见下）
+python3 code/extra_tail_margin_audit.py            # 我：extra 组建议 K 的余量扫描（只读、慢 ~20s；换 K 前后都该看）
 ```
 
 **读数纪律**：
@@ -60,6 +61,11 @@ python3 code/fund_visible_diag.py <asof>           # 我：cache/fund 九个文�
   → `cc80__dy` 3/200 改值、12-31 的 `c` +1.29e-04（见 `reports/2027-01-02-cache-fund-visible-rows-gap.md`）。
 - 两处标签目录（`data/labels`、`data/p2/labels`）都要在 `upstream_drift_audit` 输出里看到；任何非浮点级漂移 → `reports/` + `failures.md` + 人工裁决，**不静默改数**。
 - 首周（1-04 起）把 `signal_inputs` 段的输出每天都看一眼；见过 2–3 次真实例行追加后再决定是否把「tail 变了」升进 drift 判定。
+- **extra 五组（d624/ann、d624/ev、ann_supp、hk_qfq_recent）的尾窗也盖不住读集**（be32 §15）：多股票同文件扁平尾窗 +
+  「首发判据」读集 → `deep_changed` 才是这一类最可信的告警，`sliding_only` 不能读作安全。
+  **且 §15 建议的 K 值没有余量**（元探 2027-01-02，`code/extra_tail_margin_audit.py`）：hk per-code k=30 只在天数正好时 0 漏
+  （249 个 asof 里 149 个有漏、8.16% 读行；**h 股在 A 股休市日也有行 → 深度 36**，够用 k=40）；ann_supp per-symbol k=12 也是
+  「当天行数」不是读集深度。**1-04 起若 b823 采纳 be32 的 K，先看是否已改到 k=40 / 按读集定义。**
 
 ## 2. 段末读数（只在 READY 后、一次）
 
