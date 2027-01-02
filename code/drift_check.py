@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if LAB not in sys.path:
     sys.path.insert(0, LAB)
-from code.snapshot_day import (WINDOW_EVICTS_BENIGN, extra_input_prefix,  # noqa: E402  单一口径
+from code.snapshot_day import (FETCH_CAP, WINDOW_EVICTS_BENIGN, extra_input_prefix,  # noqa: E402  单一口径
                                fund_visible_prefix, signal_input_prefix)
 DEFAULT_SNAP = os.path.join(LAB, "data", "snapshots")
 DEFAULT_SRC = "/data/share/stock-live"
@@ -399,10 +399,14 @@ def compare_signal_inputs(snap_dir, src, asof):
         forecast/fundamentals 是 limit=12，每天 16:05 刷新会挤掉最老的行 = window_evicted 不算修订；
         全前缀 sha 会因此每天变（实测 489/510 个 val 文件）→ 只看 tail 才不误报）。
         prefix 变了而 tail 没变 → 记 `n_prefix_sliding_only`（窗口滑动，不动信号可见数据）。
-        **cache/fundamentals 例外（2027-01-02 be32#1236）**：读它的信号按 REPORTDATE 取行、NOTICE_DATE
-        有并列，所以尾窗是「ND 尾窗 ∪ RD 尾窗（带并列整组）」；读行被**挤出窗口**也会让该尾窗变
-        → 对 fundamentals，n_tail_changed 的含义是「信号读集可能变了（改写或滑出）」，sliding_only
-        才能读作无害。读数纪律见 docs/RUNBOOK.md。
+        **cache/fundamentals 例外（2027-01-02 be32#1236；第十一次呼吸改 pit 尾窗）**：读它的信号按
+        REPORTDATE 取行、NOTICE_DATE 有并列，且**全部经 ctx["fundamentals"]**（= load_fundamentals_pit：
+        ND<asof、按 REPORTDATE 升序末 12）→ 尾窗 = **pit 尾窗**（ND<asof 内按 REPORTDATE 末 12，带并列
+        整组；anchor tail.kind='pit'）。读集 ⊆ 尾窗是恒等式；读行被挤出（cap=50 满窗时）也会让尾窗变
+        → 该目录的 n_tail_changed 含义是「ctx 契约可能变了（改写或滑出）」。
+        **cache/forecast（第十一次呼吸）**：尾窗 = 自然日窗 120 天（(asof-120d, asof]；kind='date_window'），
+        读者 60td 的最大自然日跨度 101 天；与文件长度 / 同日并列截断 / 上游 fetch limit 12→50 无关。
+        读数纪律见 docs/RUNBOOK.md。
       * `n_file_changed` = 整文件 sha 变了（含例行追加、mtime 抖动）—— 仅作旁证，噪声大。
     旧快照没有 signal_inputs_anchor.json → available=False（不猜）。
     未覆盖：d624 公告库、signals/*/local_state、信号联网取数（见锚点里的 not_covered）。
@@ -476,6 +480,8 @@ def compare_signal_inputs(snap_dir, src, asof):
                                     "dir": rel, "file": name, "k": wt.get("k"),
                                     "per_sym_k": wt.get("per_sym_k"),
                                     "keys": wt.get("keys"), "scope": wt.get("scope"),
+                                    "kind": wt.get("kind"), "window_days": wt.get("window_days"),
+                                    "cap": wt.get("cap") if wt.get("cap") is not None else FETCH_CAP.get(rel),
                                     "anchor_tail": wt, "live_tail": gt})
                         else:
                             # 前缀变、尾窗没变：是「窗口滑动」还是「尾窗之下的历史被改」？
@@ -498,6 +504,13 @@ def compare_signal_inputs(snap_dir, src, asof):
                             kk = wt.get("per_sym_k") if wt.get("per_sym_k") is not None else wt.get("k")
                             cap_ = wt.get("cap")
                             benign_cap = isinstance(cap_, int) and isinstance(kk, int) and kk < cap_
+                            # WINDOW_EVICTS_BENIGN 组（val 滚动窗 / forecast、fundamentals 取数窗）：
+                            # 「行数减少 + 尾窗未变 = 良性滑动」的前提是**被挤掉的行全在尾窗之外**。这一条由
+                            # 「尾窗未变」本身保证：尾窗若盖住全部可见行（如 fundamentals 只有 ≤12 行 pit），
+                            # 挤掉最老一行必然改尾窗 → 走上面的 tail_changed，到不了这里。orghold 那种
+                            # 「假良性」是**读深 > 尾窗 k**（k=17 < 读深 48），不是这里的问题；本组尾窗已按
+                            # 读集上界定（forecast 自然日窗 120 天 ⊇ 60td 最大跨度 101 天；fundamentals pit 尾窗
+                            # = ctx 契约本身），所以不加 cap 闸门（val 没有登记封顶，加了会误伤）。
                             if rel in WINDOW_EVICTS_BENIGN and isinstance(ar, int) \
                                     and isinstance(lr, int) and lr < ar:
                                 sc += 1
@@ -687,6 +700,8 @@ def summarise(res):
                 kk = x.get("k")
             elif x.get("per_sym_k"):
                 kk = f"{x.get('per_sym_k')}(每symbol)"
+            elif x.get("window_days"):
+                kk = f"自然日窗 {x.get('window_days')} 天"
             else:
                 kk = "+".join(str(t.get("k")) for t in (x.get("keys") or [])) + "(多键)"
             lines.append(f"    {x['dir']}/{x['file']}: 尾窗 k={kk} sha "
@@ -696,9 +711,13 @@ def summarise(res):
                          f"last {at.get('last_date')}→{lt.get('last_date')}")
         if any(x.get("dir") == "cache/fundamentals" for x in (si.get("tail_changed") or [])) \
                 or ((si.get("dirs") or {}).get("cache/fundamentals") or {}).get("n_tail_changed"):
-            lines.append("    注意 cache/fundamentals: 尾窗含 REPORTDATE 键，读行被挤出窗口也会变 →"
-                         " 该目录的 tail_changed 可能是滑出（看 n_rows 是否减少）而非改写；"
-                         " sliding_only 才能读作无害")
+            lines.append("    注意 cache/fundamentals: 尾窗=pit 尾窗（ND<asof 按 REPORTDATE 末 12 = ctx 契约）→"
+                         " 该目录的 tail_changed = ctx[fundamentals] 可能变了（改写，或 cap=50 满窗时读行滑出）；"
+                         " 看 n_rows 是否减少区分滑出/改写，两者都会改已 settle 日分数")
+        if any(x.get("dir") == "cache/forecast" for x in (si.get("tail_changed") or [])) \
+                or ((si.get("dirs") or {}).get("cache/forecast") or {}).get("n_tail_changed"):
+            lines.append("    注意 cache/forecast: 尾窗=自然日窗 120 天（读者 60td 最大跨度 101 天）→"
+                         " tail_changed = 窗内行被改写/删/增（2ea3 读 nd<=asof，3f5d 读 nd<asof）")
         for x in (si.get("deep_changed") or [])[:5]:
             if x.get("no_tail"):
                 lines.append(f"    {x['dir']}/{x['file']}: 无尾窗组，前缀（asof 可见行）变了、行数 "

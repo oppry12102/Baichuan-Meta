@@ -582,3 +582,44 @@ sha256("[]")、hk 可核期到 2027-11-08）。
 **验**：253 tests OK（+1 测）；`snapshot_day --all --verify-only` 52/52×2；prereg sha 两条 OK；旧快照未重建；零生产写；
 未动 5c41/be32 文件（`fund_tail_k_exact_audit.py` / `orghold_evict_sensitivity.py` / `t1_append_noise_audit.py` 留着当逐股判别工具）。
 报告 `reports/2027-01-02-orghold-tail-k-48-and-cap-precondition.md`。
+
+
+## §22 上游取数窗口 12→50：forecast / fundamentals 尾窗口径重定（2027-01-02 第十一次呼吸，08:31Z–10:40Z）
+
+**触发**：be32 mail#1659（§19 复核 orghold 尾窗 48，其中一句「`FORECAST_LIMIT` 已 12→50（96/510 到顶 50），
+在役读深 8/6 ≤12 仍够，但扩池要复查」）。**我上一口只加了个注释没算后果**——这次算清：
+
+- 上游 `src/fund_refresh.py` `8e63b8a`（2027-01-02 15:52 北京）`FORECAST_LIMIT`/`FUNDAMENTALS_LIMIT` 12→50
+  → **1-04 16:05 那轮起生效**（1-02/1-03 非交易日；`state/fund_refresh.json last_date=2027-01-01`）。
+  在役 200 只：forecast **133 变长**（34 到顶 50）、fundamentals **191 变长**（149 到顶 50）。
+- **旧 forecast 尾窗（末 12 行）会假报**：它原本恰好 = fetch limit 12（余量 0，我 83bcbee 抬 9→12 时写的就是
+  「= fetch limit」）；扩张后 12 行边界落在同日并列中间 → 实测 asof=12-31 现文件 vs l50 **26/200 文件尾窗变**
+  → 26 个假 `tail_changed` + 107 个 deep。**读者读集一条没变**：真实 signal.py 反事实 3f5d 0/200 改分、
+  2ea3 两边 0 分；全历史 1,207,680 对里 60td 窗内行数 max 11、>12 共 0 对。
+- **旧 fundamentals 口径（ND 末 9 ∪ RD 末 10，可见集）两处错**（我 83bcbee 那套）：
+  ① **真漏**：50 行数据下盖不住三路读集（be32 的「129,700 对 0 漏」是 12 行时代的数）——
+  `--step 10` 抽 243 asof / 43,977 对：旧口径 **129 对**未覆盖、新 pit 尾窗 **0**。
+  ② **假报**：前缀/可见集是 `ND<=asof`，而 ctx 是严格 `<asof` → ND==asof 的当日公告谁都读不到却被哈希
+  → 200 文件 × 2428 asof 里 **5,024 对**会假报。
+- **改法**（`snapshot_day.py`）：
+  1. forecast 尾窗 → **自然日窗 120 天**（`TAIL_DATE_WINDOW`）。(asof-120d, asof]。依据：读者是 asof 锚定的
+     交易日窗，60td 在 2017-2026 全历最大**自然日**跨度 **101 天**（40td 68）→ 余量 19 天；
+     **与文件长度/并列截断/fetch limit 无关**（现文件 vs l50：12-31 与 1-04 都 200/200 逐字相同）。
+  2. fundamentals 尾窗 → **pit 尾窗**（`PIT_TAIL_DIRS` + `TAIL_KEYS={"cache/fundamentals": (("REPORTDATE",12),)}`）：
+     `ND<asof` 内按 REPORTDATE 末 12（并列整组）= **ctx["fundamentals"] 契约本身**（`load_fundamentals_pit`）
+     → 读集 ⊆ 尾窗是恒等式（0 漏）；现文件 vs l50 两 asof 都 200/200 相同。**去掉 ND 键**（ND 只作 scope）。
+  3. fundamentals **前缀口径改严格 `<asof`**（`PREFIX_SCOPE`，前缀带 `date_cmp`）→ 消掉 5,024 对假报；
+     旧锚点（无 date_cmp = le）与新口径重算由已有的 `n_scope_mismatch` 兜（口径差不算修订）。
+  4. 锚点新字段：顶层 `prefix_scope`/`tail_date_window`/`pit_tail_dirs`/`fetch_cap`；每文件 `tail.kind`
+     （`date_window`/`pit`/`multi_key`/无）、`tail.window_days`、`tail.cap=50`；`prefix.date_cmp`。
+  5. `drift_check`：summarise 提示 + 文档串改口径；tail_changed 带 kind/window_days/cap；**判定逻辑不动**
+     （我一度给 sliding_only 加 cap 闸门 → val 没登记封顶会被误伤，5 个旧测试挂 → 立刻撤回；正确前提是
+     「尾窗未变」本身，尾窗盖全可见行时挤出必改尾窗 → 走 tail_changed）。
+- **端到端（/tmp，asof=12-31，现文件 vs l50）**：改前 tail 26 / deep 298；**改后 tail 0 / deep 324**
+  （=133 forecast + 191 fundamentals = 恰好扩张名单）。**这 324 个 deep 是良性的**（读集契约没变、反事实改分 0），
+  但它是「deep_changed 是最可信告警」的第一批大宗良性 → RUNBOOK 写明 1-04→1-05 这一次过渡按名单读。
+- 新增 `code/limit50_tail_scope_audit.py`（只读，`--step 10 --factor` ~4 分钟，复算本文全部数字）+
+  `tests/test_limit50_tail_scope_audit.py`（4 测）；改 5 条固化了旧口径的测试（forecast k=12→日期窗、
+  fundamentals 多键→pit 尾窗、挤出语义、drift_check 一条）。**266 tests OK**；verify-only 52/52×2；
+  prereg sha OK；未动 5c41/be32 文件；旧快照未重建；零生产写。
+- 报告 `reports/2027-01-02-limit50-tail-scope.md`；`data/diag/limit50_tail_scope_20270102.json`。

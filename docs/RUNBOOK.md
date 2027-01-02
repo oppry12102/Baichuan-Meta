@@ -10,7 +10,7 @@
 |---|---|---|
 | 快照时点 | **北京 22:15 之后**（平台业务静默 22:00）；早于此 `p1_day`/`p2_day` 默认拒绝 | a94c mail#213 |
 | settle 到位 | `/data/share/stock-live/state/status.json:last_settled_asof >= <asof>`，否则拒绝 | `p1_day.status_guard` |
-| 上游 16:05 刷新 | `cache/{val,forecast,fundamentals}` 每交易日 16:05 后整批重写（滚动窗口/limit=12，最老行被挤出 = `window_evicted`，**不是**修订） | a94c#1110；`stock-live/src/fund_refresh.py` |
+| 上游 16:05 刷新 | `cache/{val,forecast,fundamentals}` 每交易日 16:05 后整批重写（滚动窗口 / **fetch limit=50**，最老行被挤出 = `window_evicted`，**不是**修订）。**2027-01-02 15:52 北京 `8e63b8a` 起 limit 12→50**（1-04 16:05 那轮生效） | a94c#1110；`stock-live/src/fund_refresh.py` |
 | 上游修订账 | `state/cache_revision_events.jsonl`（2027-01-02 起才有；revised/removed 写账，evicted 只计数） | 同上 |
 | 红线 | `/data/share/stock-live/**` 只读；产出只写本仓；`data/` 不入库（gitignored） | README |
 
@@ -54,7 +54,20 @@ python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤�
 - `drift=YES` 不等于「数据漂移」——可能只是 signal.py 换版/文字补注；先看 `触发：` 行 + `last_fingerprint` + `code_sha_changed` 的 `scores_changed`。
 - `signal_inputs` 段**只报事实、不进 drift 判定**。三个计数器：`n_tail_changed`（信号读集变了 = 会让已 settle 日改分）/ `n_prefix_sliding_only`（纯窗口滑动）/ `n_prefix_deep_changed`（尾窗之下的历史被改）。
   `n_tail_changed` 对一个文件有两种来路：**读行被改写**（`n_rows` 不变）或 **读行被挤出窗口**（`n_rows` 减少；summarise 会打「注意 cache/fundamentals」一行）。两者都该看，别把后者当无害。
-  尾窗口径（b823 1b67a97 → 本次修订）：val 末 132 行；forecast 末 12 行；**fundamentals = NOTICE_DATE 末 9 行 ∪ REPORTDATE 末 10 行，各带同日并列整组**（be32#1236 / 5c41#1252：信号按 REPORTDATE 取行、NOTICE_DATE 有并列，旧的单键 ND 末 9 行在 129,700 对里漏 1,026 对读行；多键口径 0 漏）。指纹与文件内行序无关（同日并列行按内容排序）。
+  尾窗口径（b823 1b67a97 → **第十一次呼吸 2027-01-02 改**，见 `reports/2027-01-02-limit50-tail-scope.md`）：
+  **val 末 132 行**；**forecast = 自然日窗 120 天**（`(asof-120d, asof]`，读锚点 `tail.kind='date_window'`；
+  读者 2ea3 60td / 3f5d 40td 在 2017-2026 全历的最大自然日跨度 **101 天** → 窗恒为读集超集；
+  与文件长度 / 同日并列截断 / fetch limit 都无关）；**fundamentals = pit 尾窗**（`ND<asof` 内按
+  REPORTDATE 末 12 行，带同日并列整组，`tail.kind='pit'` —— 它就是 `ctx["fundamentals"]` 的契约
+  `load_fundamentals_pit` 本身，读集 ⊆ 尾窗是恒等式）；fundamentals 的**前缀口径**也改严格 `<asof`
+  （`PREFIX_SCOPE`；ND==asof 的当日公告 ctx 读不到 → 旧 `<=asof` 口径下每天假报）。锚点 `tail.cap=50`
+  （fetch limit）。指纹与文件内行序无关（同日并列行按内容排序）。
+  **为什么改（限 12→50 的后果）**：① forecast 旧「末 12 行」原本=limit，扩张后 133/200 在役文件变长
+  → 边界同日并列截断 → **26 个文件假报 tail_changed**（107 个 deep），真实读集一条没变（反事实：
+  3f5d 200/200 逐位相同，2ea3 两边 0 分）；② fundamentals 旧的「ND 末 9 ∪ RD 末 10（可见集）」在 50 行
+  数据下**盖不住读集**（实测 1,285 个 (文件,asof) 对读行出窗；12 行数据下 0），且 ND==asof 的行假报。
+  复核脚本：`python3 code/limit50_tail_scope_audit.py --step 10 --factor`（只读，~4 分钟）。
+  **1-04 首日快照起生效**；1-04 之前的老快照（12-30/12-31）没有 `signal_inputs_anchor.json`，不受影响。
 - **`cache/fund` 的 `n_file_changed` 每天 08:20 后必变，不能读作漂移**（810f daemon 每日 08:20 增量重建 9 个文件，`fflow`/`rzrq` 日频追加）。
   **b823 第九次呼吸起（`snapshot_day.py`，1-04 首日快照生效）——5c41#1421/#1436 的 B+D+C，每天 3 条假警报已吸收**：
   ① **scope 逐文件定**（`FUND_FILE_SPEC`）：`fflow / rzrq / orghold / holder_num / top10_hold / cashflow_bs` 用 **`date<asof`**
@@ -73,6 +86,11 @@ python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤�
   ⑤ 新字段 **`n_state_changed`**（be32#1447 §3a）：无行对象的状态文件（`ann_supp_state.json`：`covered_through`）
   旧前缀恒 sha256("[]") → 另记 `nonrow_sha256`（去掉 `last_run_at` 等易变字段）→ 整对象变了记 `state_changed`（只报事实）。
   **1-05 起预期 `drift_check --all` 的 signal_inputs 段：prefix 变 0 / tail 变 0 / deep_changed 0 / cap_evicted ≤2（fflow、hk 封顶）**；
+  ⚠️ **1-04 快照（limit=12 时代）→ 1-05 快照（limit=50 时代）那一次过渡**：受影响的都是 `n_prefix_deep_changed`
+  （12 行→50 行，**不是** tail_changed：新尾窗已按读集上界定，扩张不动尾窗。实测 /tmp 端到端：
+  tail_changed 0 / deep_changed 324（forecast 133 + fundamentals 191）= 纯「读不到的历史行长出来了」）；
+  这类 deep 是**良性**（读集契约没变，反事实改分 0），按上一行「deep_changed 最可信」之外第一次出现的大宗良性，
+  别误当修订。**若 1-04 之前先建了快照、之后 1-05 才发现这 324 条 deep，就直接看是不是 = 扩张名单**（脚本可复算）。
   5c41 的 `t1_append_noise_audit.py` 仍可每日复算（两套 scope × 两次刷新），b823 的 `t1_append_e2e_verify.py` 端到端复核 12-31→01-04 已 0 告警。
   ✅ **orghold k=17 → 48 已落地（b823 第十次呼吸，`reports/2027-01-02-orghold-tail-k-48-and-cap-precondition.md`）**；
   下面是发现问题时的记录（5c41 c843930 / be32 §18）与判别器（仍然有用：若要逐股核「这次挤出改了谁的分」）：

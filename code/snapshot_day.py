@@ -22,6 +22,9 @@
   bars_anchor.json       universe+bench 在 asof 日的 close 原样值 + 各 bars 文件 sha256（标签端锚点，
                          2027-01-02 加：labels.py 落盘前比对；旧快照无此文件时 labels.py 不比对、只记 absent）
   signal_inputs_anchor.json  cache/{val,forecast,fund,fundamentals} 整文件 sha256+size+mtime_ns
+                         （2027-01-02 第十一次呼吸：forecast 尾窗改**自然日窗 120 天**、fundamentals 改
+                          **pit 尾窗**（ND<asof 按 REPORTDATE 末 12 = ctx 契约）、fundamentals 前缀改严格 <asof；
+                          上游 fund_refresh 取数窗口 12→50 后旧口径会假报/漏报，见 reports/2027-01-02-*）
                          +（val/forecast/fundamentals）点时前缀 sha256 + 尾窗 sha256
                          +（cache/fund）逐 symbol「asof 可见行」指纹（2027-01-02 第七次呼吸；5c41#1252）
                          （单键尾窗 = 最后 K 行；fundamentals = NOTICE_DATE 尾窗 ∪ REPORTDATE 尾窗，带并列整组）
@@ -34,7 +37,7 @@
   manifest.sha256        sha256sum 格式清单（覆盖上面全部文件，除 manifest 自身）
 """
 import argparse, hashlib, json, os, shutil, sys, time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 DEFAULT_SRC = "/data/share/stock-live"
 DEFAULT_OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "snapshots")
@@ -152,27 +155,36 @@ PREFIX_SPEC = {"cache/val": "date", "cache/forecast": "NOTICE_DATE",
 # 只有「信号看得到的行被改写」才变——那才是会在下一次重算里改分的那种修订。
 # K 取值 = 信号回看深度的上界 + 余量：
 #   val 132  ← cc80__shares_change LOOKBACK=120 行（2361/c183 取 asof 前最后一行）
-#   forecast 12 ← 2ea3 WINDOW=60 / 3f5d WINDOW=40 交易日；be32 实测任意 60 交易日窗内可见行数
-#                  max 11（sz001246 @ 2026-09-29）→ 9 的余量为 0，抬到 12（= fetch limit）
-#   fundamentals: 见 TAIL_KEYS（NOTICE_DATE≠REPORTDATE，单键尾窗盖不住读集，be32#1236 §14）
-# 2027-01-02 第十次呼吸注（be32 §18）：上游 src/fund_refresh.py 的 FORECAST_LIMIT 已从 12 改为 50
-# （96/510 文件到顶 50 行）；在役 universe 读深实测 8/6 ≤ 12 仍够，但**扩池时要复查**（k=12 不再是 limit）。
-TAIL_K = {"cache/val": 132, "cache/forecast": 12}
-# 多键尾窗（2027-01-02 第六次呼吸，be32#1236 / 5c41#1252 指出）：cache/fundamentals 的
-# NOTICE_DATE **不唯一**（200 文件里 89 个有同日并列，最多 6 行=同日披露多期），而读它的三路信号
-# 全部按 **REPORTDATE** 排序取行（810f__quality_income 取有 DEDUCT_RATIO 的末 8 行；
-# bb4b__net_margin_sq 取最新一行 + 同年度上一季度；bb4b__payout_ratio 取最新 12-31 年报行）。
-# 「按 NOTICE_DATE 排序的末 9 行」不是读集的超集：129,700 个 (文件, asof) 对里 1,026 对的读行出窗
-# （晚披露的旧报告期会掉出 ND 尾窗）。更糟的是**滑动**也会动读集：16:05 limit=12 挤掉 ND 最老
-# 一行，可能正是 810f 在读的那行（sh600930 的 ND 2025-03-25 / RD 2024-12-31）→ 旧口径把它记成
-# 「sliding_only = 无害」，实际 qa 已变。修法 = **ND 尾窗(k=9) ∪ RD 尾窗(k_rd=10)，各自带同日并列
-# 整组**（并列必须整组：sh688802 在 ND 2025-06-30 有 4 行并列，切在并列中间仍漏）。
-# be32 实测 129,700 对 0 漏；我在 193 个满 12 行的文件上模拟「挤一行 + 披露一行」：
-# 0 漏、假阳性 ≤2/文件（挤出正好动了尾窗边界行）。多出来的那几行只会让「窗口滑动」被记成
-# tail_changed —— 宁可多看一眼，不可漏看。n_tail_changed 对 fundamentals 的含义因此从
-# 「行被改写」放宽为「信号读集可能变了（改写或滑出）」，summarise 里明说。
-TAIL_KEYS = {"cache/fundamentals": (("NOTICE_DATE", 9), ("REPORTDATE", 10))}
-
+#   forecast: **自然日窗**（TAIL_DATE_WINDOW），不是「末 K 行」
+#   fundamentals: **pit 尾窗**（PIT_TAIL_DIRS + TAIL_KEYS），= ctx["fundamentals"] 的契约本身
+# 2027-01-02 第十一次呼吸（上游 src/fund_refresh.py 8e63b8a 把 FORECAST_LIMIT / FUNDAMENTALS_LIMIT
+# 从 12 改成 50 = data_plane pageSize 上限；1-04 16:05 那轮刷新起生效，1-04 22:15 的快照就是扩张后的文件）：
+#   · forecast 的「末 12 行」原本**等于** fetch limit，扩张后 133/200 在役文件变长；按 (NOTICE_DATE, 内容)
+#     排序取末 12 行会因**边界同日并列被截断**而变 → 实测 26 个文件报 tail_changed（107 个 deep_changed），
+#     而真实读集一条没变（真实 signal.py 反事实：3f5d 200/200 逐位相同，2ea3 两边都 0 分）。
+#     改用**自然日窗**：读者窗口是 asof 锚定的交易日窗（2ea3 WINDOW=60td / 3f5d 40td），2017-2026 全日历
+#     60td 的最大自然日跨度 = **101 天** → (asof-120d, asof] 恒为读集超集（余量 19 天），且与文件长度、
+#     同日并列截断、fetch limit 都无关（实测 12 行文件 vs 50 行文件：200/200 尾窗逐字相同）。
+#   · fundamentals 的「ND 末 9 ∪ RD 末 10（date<=asof 可见集）」在 50 行数据下**盖不住读集**
+#     （实测 1,285 个 (文件, asof) 对的三路读行出窗；12 行数据下是 0），且 ND==asof 的晚到行会**假报**
+#     tail_changed（ctx 的 load_fundamentals_pit 是严格 ND<asof，当日公告谁都读不到）。
+#     改用 pit 尾窗 = ND<asof 内按 REPORTDATE 末 12（并列整组）——它就是 ctx["fundamentals"][sym] 的定义，
+#     读集 ⊆ 尾窗是恒等式（0 漏），扩张前后 200/200 相同。
+TAIL_K = {"cache/val": 132}
+TAIL_DATE_WINDOW = {"cache/forecast": 120}
+PIT_TAIL_DIRS = ("cache/fundamentals",)
+TAIL_KEYS = {"cache/fundamentals": (("REPORTDATE", 12),)}
+# 点时前缀的可见集口径：默认 `date <= asof`（cache/val 的 cc80__shares_change 读 <=asof；
+# cache/forecast 的 2ea3 读 `nd <= asof`）；**cache/fundamentals 用严格 `<asof`** —— 读它的三路信号
+# 全部经 ctx["fundamentals"]，而 `load_fundamentals_pit` 是 `NOTICE_DATE < asof`；ND==asof 的当日公告
+# 谁都读不到。旧口径（<=asof）下「次日刷新补上 ND==asof 的行」会每天报假 deep_changed（实测 200 文件 ×
+# 2428 asof 里有 5,024 个 (文件, asof) 对存在 ND==asof 的行）。前缀输出带 `date_cmp` → 旧锚点（无此字段，
+# 视作 le）与新口径重算时由 drift_check 记 `scope_mismatch`（口径差，不是修订）。
+PREFIX_SCOPE = {"cache/fundamentals": "lt"}
+# 上游 fetch limit（data_plane pageSize 上限 50，src/fund_refresh.py 8e63b8a 起）：
+# 满 limit 时新行进来挤掉最老一行（window_evicted）。**仅如实记进锚点 tail.cap，不做判定闸门**——
+# 「行数减少 + 尾窗未变 = 良性滑动」的正确性由「尾窗未变」本身保证（见 drift_check 注释）。
+FETCH_CAP = {"cache/forecast": 50, "cache/fundamentals": 50}
 # 「例行窗口滑动是良性的」这三个目录（a94c#1110）：cache/val = 今天−800 天滚动窗口、
 # cache/forecast / cache/fundamentals = ?limit=12 —— 上游刷新会挤掉最老的行（window_evicted，
 # 不算修订）。drift_check 只在**这些**目录上用「行数减少 = sliding_only（良性）」这一刻画；
@@ -401,29 +413,62 @@ def signal_input_prefix(path, rel, asof):
     rows = obj.get("rows") if isinstance(obj, dict) else obj
     if not isinstance(rows, list):
         return None
-    sel = _sorted_rows([r for r in rows if isinstance(r, dict) and (r.get(key) or "")[:10] <= asof], key)
+    dcmp = PREFIX_SCOPE.get(rel, "le")
+    keep = (lambda d: d < asof) if dcmp == "lt" else (lambda d: d <= asof)
+    sel = _sorted_rows([r for r in rows if isinstance(r, dict) and keep((r.get(key) or "")[:10])], key)
     body = json.dumps(sel, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     out = {"sha256": sha256_file_str(body), "n_rows": len(sel),
            "last_date": (sel[-1].get(key) or "")[:10] if sel else None,
-           "scope": f"rows with {key}<=asof"}
+           "date_cmp": dcmp,
+           "scope": f"rows with {key}{'<asof' if dcmp == 'lt' else '<=asof'}"}
     keys = TAIL_KEYS.get(rel)
     if keys:
-        # 多键尾窗：每个键各取末 k 行**并把同日并列整组带上**，再按行去重求并集。
-        # 行顺序固定按 sel 原序（即 PREFIX_SPEC 的 key 升序）→ 同一内容同一 sha。
+        # 键尾窗：每个键各取末 k 行**并把同日并列整组带上**，再按行去重求并集。
+        # 行顺序固定按 base 原序（= PREFIX_SPEC 的 key 升序、同键按内容）→ 同一内容同一 sha。
+        # PIT_TAIL_DIRS（cache/fundamentals）：底集不是可见集（date<=asof）而是 **pit**（严格 date<asof），
+        # 与上游 load_fundamentals_pit(asof) 同口径 → 尾窗 = ctx["fundamentals"][sym] 本身。
+        pit = rel in PIT_TAIL_DIRS
+        base = [r for r in sel if (r.get(key) or "")[:10] < asof] if pit else sel   # pit：严格 <asof
         pick = set()
         for tkey, k in keys:
-            order = sorted(range(len(sel)), key=lambda i: ((sel[i].get(tkey) or "")[:10], _canon(sel[i])))
+            order = sorted(range(len(base)), key=lambda i: ((base[i].get(tkey) or "")[:10], _canon(base[i])))
             if len(order) > k:
-                b = (sel[order[-k]].get(tkey) or "")[:10]
-                order = [i for i in order if (sel[i].get(tkey) or "")[:10] >= b]
+                b = (base[order[-k]].get(tkey) or "")[:10]
+                order = [i for i in order if (base[i].get(tkey) or "")[:10] >= b]
             pick.update(order)
-        tail = [sel[i] for i in sorted(pick)]
+        tail = [base[i] for i in sorted(pick)]
         tbody = json.dumps(tail, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        if pit:
+            scope = ("rows with %s<asof, %s = ctx['fundamentals'] 契约(load_fundamentals_pit: "
+                     "ND<asof, 按 REPORTDATE 升序末 12)" % (key, " ∪ ".join(
+                         f"last {k} rows by {tkey} (ties whole)" for tkey, k in keys)))
+        else:
+            scope = " ∪ ".join(f"last {k} rows by {tkey}<=asof (ties whole)" for tkey, k in keys)
         out["tail"] = {"sha256": sha256_file_str(tbody), "n_rows": len(tail),
+                       "cap": FETCH_CAP.get(rel), "kind": "pit" if pit else "multi_key",
                        "first_date": (tail[0].get(key) or "")[:10] if tail else None,
                        "last_date": (tail[-1].get(key) or "")[:10] if tail else None,
-                       "scope": " ∪ ".join(f"last {k} rows by {tkey}<=asof (ties whole)" for tkey, k in keys),
+                       "scope": scope,
                        "keys": [{"key": tkey, "k": k} for tkey, k in keys]}
+        return out
+    dw = TAIL_DATE_WINDOW.get(rel)
+    if dw:
+        # 自然日窗尾窗（cache/forecast）：读者窗口是 asof 锚定的交易日窗，60td 的最大自然日跨度 101 天
+        # < dw=120 → 恒为读集超集；与文件长度/并列截断/fetch limit 无关（扩张 12→50 行不变）。
+        # ND==asof 的行**在窗内**（2ea3 读 nd<=asof；3f5d 严格 <asof → 窗是它的超集）。
+        try:
+            lo = (datetime.strptime(asof, "%Y-%m-%d") - timedelta(days=dw)).strftime("%Y-%m-%d")
+        except (TypeError, ValueError):
+            return out                    # asof 不是 YYYY-MM-DD → 不切尾窗（保守：前缀即判定）
+        tail = [r for r in sel if (r.get(key) or "")[:10] > lo]
+        tbody = json.dumps(tail, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        out["tail"] = {"kind": "date_window", "window_days": dw,
+                       "cap": FETCH_CAP.get(rel),
+                       "sha256": sha256_file_str(tbody), "n_rows": len(tail),
+                       "first_date": (tail[0].get(key) or "")[:10] if tail else None,
+                       "last_date": (tail[-1].get(key) or "")[:10] if tail else None,
+                       "scope": f"rows with {lo} < {key} <= asof（自然日窗 {dw} 天；读者 2ea3 60td / "
+                                f"3f5d 40td 的最大自然日跨度 101 天）"}
         return out
     k = TAIL_K.get(rel)
     if k:
@@ -573,6 +618,10 @@ def build_signal_inputs_anchor(src, asof):
            "covered": list(SIGNAL_INPUT_DIRS) + [f"extra:{k}" for k in EXTRA_INPUT_GROUPS],
            "prefix_spec": {k: f"rows with {v}<=asof" for k, v in PREFIX_SPEC.items()},
            "tail_k": dict(TAIL_K),
+           "prefix_scope": dict(PREFIX_SCOPE),
+           "tail_date_window": dict(TAIL_DATE_WINDOW),
+           "pit_tail_dirs": list(PIT_TAIL_DIRS),
+           "fetch_cap": dict(FETCH_CAP),
            "tail_keys": {k: [{"key": a, "k": b} for a, b in v] for k, v in TAIL_KEYS.items()},
            "extra_tail_k": {k: v.get("tail_k") for k, v in EXTRA_INPUT_GROUPS.items()},
            "extra_scope": {k: (v.get("scope") or "le") for k, v in EXTRA_INPUT_GROUPS.items()},

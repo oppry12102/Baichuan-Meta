@@ -286,9 +286,10 @@ class DriftCheckTests(unittest.TestCase):
         self.assertFalse(res["drift"])
 
     def test_fundamentals_evicted_signal_row_is_tail_change_not_sliding(self):
-        """be32#1236：fundamentals 的信号按 REPORTDATE 取行，NOTICE_DATE 有并列。16:05 limit=12 挤掉
-        ND 最老一行可能正是 810f 在读的那行 → 旧口径（ND 末 9 行）会记成 sliding_only=无害。新口径
-        （ND 尾窗 ∪ RD 尾窗，带并列整组）必须把它记成 tail_changed；只重排同日并列行 → 零变化。"""
+        """be32#1236 的发现（信号按 REPORTDATE 取行、NOTICE_DATE 有并列）+ 2027-01-02 第十一次呼吸：
+        尾窗改 **pit 尾窗**（ND<asof 内按 REPORTDATE 末 12 = ctx["fundamentals"] 契约本身）。
+        挤掉 pit 里任一行 → ctx 少一行 → 必须记 tail_changed（不是 sliding_only）；
+        只重排同日并列行 / 追加 ND==asof 的晚到行 → 零变化。"""
         import hashlib as _h
         rows = [
             {"NOTICE_DATE": "2026-10-29", "REPORTDATE": "2026-09-30", "DEDUCT_RATIO": 0.99},
@@ -323,8 +324,10 @@ class DriftCheckTests(unittest.TestCase):
         si = res["signal_inputs"]
         self.assertEqual(si["n_tail_changed"], 1)
         self.assertEqual(si["n_prefix_sliding_only"], 0)
-        self.assertIsNone(si["tail_changed"][0]["k"])          # 多键尾窗无单一 k
-        self.assertEqual([t["key"] for t in si["tail_changed"][0]["keys"]], ["NOTICE_DATE", "REPORTDATE"])
+        self.assertIsNone(si["tail_changed"][0]["k"])          # 键尾窗无单一 k
+        self.assertEqual([t["key"] for t in si["tail_changed"][0]["keys"]], ["REPORTDATE"])
+        self.assertEqual(si["tail_changed"][0]["kind"], "pit")
+        self.assertEqual(si["tail_changed"][0]["cap"], 50)
         self.assertEqual(si["tail_changed"][0]["anchor_tail"]["n_rows"] - si["tail_changed"][0]["live_tail"]["n_rows"], 1)
         self.assertFalse(res["drift"])
         txt = __import__("code.drift_check", fromlist=["summarise"]).summarise(res)
