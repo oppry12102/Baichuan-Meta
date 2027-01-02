@@ -99,10 +99,10 @@ python3 code/labels.py --all --h 20
   `compare_registry` 另报 `meta_behavior_changed`（`top_n/params/weighting/target_exposure/max_single_target/horizon_days/
   timeout_s/mem_mb/allow_network/engine_cfg`；键的有无也算变，「写回 null」与「不写」在平台指纹里不等价）。
   纯文字补注（thesis/caveats/evidence）**不算**身份变化，也不触发平台重算。
-- **信号绕过 ctx 直读的磁盘输入（2027-01-02 元尺补）**：现役池里 21 路信号在 `factor(ctx)`/模块级直接 `open()` 文件（其中 3 路直读 `cache/val`）
+- **信号绕过 ctx 直读的磁盘输入（2027-01-02 元尺补）**：现役池里 19 路信号在 `factor(ctx)`/模块级直接 `open()` 文件（其中**只有 `cc80__shares_change` 真直读 `cache/val`**；`2361`/`c183__ep_value`/`cc80__mom_ep_rank2` 读 `ctx["valuation"]`，由平台从 `cache/val` 按 `date<asof` 现算）
   `cache/val`、`cache/forecast`、`cache/fund`、`d624`、`signals/*/local_state`。上游追溯修订这些文件**不会**改 registry / signal.py sha /
   meta 行为字段，却会在下一次重算里改分（实测 `cache/val/sh688072.json` 的 12-30 行 `total_shares` 292,173,270→296,942,120，
-  4 路读 val 的信号在 3 只股票上改分，对 P1 的 `c` 贡献 +1.416e-05）。
+  4 路受 val 影响的信号在 3 只股票上改分，对 P1 的 `c` 贡献 +1.416e-05；纯浮点 10 路对 `c` 精确为 0）。
   快照新带 `signal_inputs_anchor.json`：`cache/{val,forecast,fund}` 整文件 sha256+size+mtime_ns，val/forecast 另记**点时前缀 sha256**
   （只哈希 `date<=asof` 的行：例行 16:05 追加不改前缀，追溯改历史行才改）；未覆盖项如实列在 `not_covered`。
   `drift_check` 的 `signal_inputs` 段**只报事实、不进 drift 判定**；旧快照无此文件 → `absent`。

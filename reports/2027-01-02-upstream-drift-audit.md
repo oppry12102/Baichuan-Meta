@@ -18,6 +18,7 @@ ctx 也换了版本。**快照本身完好（`sha256sum -c` 52/52 OK），所以
 | runs 文件数 | 47 | 48 | live **多** `e62e__ah_premium_chg`（12-31 之后才上架的信号） |
 | 有分数差异的信号 | — | **16/47**（46 对 complete） | 其余 31 路逐字节相同（只差 `elapsed`） |
 | 最大 \|Δscore\| | — | **0.0164**（`cc80__shares_change`） | 同信号内 4 只股票变动；其余多为 1e-16~1e-6 浮点级 |
+| ⚠ 订正（2027-01-02 第四次呼吸，§9.2） | | | `cc80__shares_change` 是 **moved=1**（只有 `sh688072`），不是 4 只；且这 0.0164 **不是浮点级**——是 `cache/val` 的 12-30/12-31 行被追溯修订。第 1 轮（01-01 19:38）时该修订已在（val 刷新于 01-01 16:05），所以「重跑只动 c 1.4e-05」从一开始就是**输入数据通道**而不是浮点噪声。 |
 | 秩相关（变动信号） | — | 全部 **≥0.99994**，多数 = 1.000000 | top10/top20 交集全部满（10/10、20/20） |
 | weights | 47 路，sum 1.0，hhi 0.0797 | 46 路，sum 1.0，hhi 0.0517 | 加 `e62e__ah_premium_chg`，去 `810f__deduct_stab` / `810f__div_streak`；45 路数值变 |
 | weights.history[12-31] | 修前版（Fixed Share 幂等修复前） | 修后版 | 与 `failures.md` 那条 12-31 重复 step 记录一致，非新事 |
@@ -168,7 +169,7 @@ ctx 也换了版本。**快照本身完好（`sha256sum -c` 52/52 OK），所以
 
 | 轮 | 北京时间 | `触发：<reason>` | 触发源（我独立核到的物证） | runs 分数 | `weights.json` sha | `ctx_2026-12-31.json` sha |
 |---|---|---|---|---|---|---|
-| 1 | 01-01 19:38 | `coldstart_idempotency_check`（a94c 手工 force） | 池变动（+e62e__ah_premium_chg，−810f×2）+ Fixed Share 冷启动修复 | 16 路小差（浮点级，max 0.0164） | `3c35aad9…` | `3e3f6fee…` |
+| 1 | 01-01 19:38 | `coldstart_idempotency_check`（a94c 手工 force） | 池变动（+e62e__ah_premium_chg，−810f×2）+ Fixed Share 冷启动修复 | 16 路小差（当时记为「浮点级」；**其中 4 路实为 `cache/val` 修订**，max 0.0164，见 §9.2） | `3c35aad9…` | `3e3f6fee…` |
 | 2 | 01-02 07:53:48–07:56:48 | `signal_or_cfg_change`（平台自动） | **e62e__directional_impact/meta.json 只补了一句 caveats 纯文字**（mtime 07:53:43）——旧指纹把整个 meta.json 算进 sha：旧算法下「当前 meta」fp=`531d7b4c…`＝status，「git HEAD 的 meta」fp=`0b29bf3b…`≠status | e62e 59/200（max 0.0868）+ 4 路 val + 5 路浮点 | `6cc56c3e…` | `a1f1f5a4…` |
 | 3 | 01-02 08:44:33–08:45:22 | `signal_or_cfg_change`（平台自动） | **指纹算法变更本身**（7857104，core.py mtime 08:36:33；服务 08:41:42 重启）：新算法 fp=`f00bb0dd…`≠`531d7b4c…` → scheduler `force+allow_redecide` | **0 变化**（15 路逐只与第 2 轮相同） | `4668b262…` | `a1f1f5a4…`（同第 2 轮） |
 
@@ -188,8 +189,9 @@ sha 恰为 `6cc56c3e5cfa3f04…`（第 2 轮）→ **第 3 轮对 weights 的全
 |---|---|---|---|---|
 | 定义修复（prev_close） | 1（`e62e__directional_impact`） | 59/200 | 0.0868 | **+2.852186e-04**（95.3%） |
 | **`cache/val` 追溯修订** | 4（`2361__liqmom_signal` `c183__ep_value` `cc80__mom_ep_rank2` `cc80__shares_change`） | 恰好 3 只：`sh688072` `sz300394` `sz300604` | 0.0164 | **+1.415964e-05**（4.7%） |
-| 纯浮点 | 5（`08da__vol_conc_60` `3f5d__beta_asym` `3f5d__defensive_cool` `c183__low_beta_250` `cc80__vp_div`） | 1–200 | 2.09e-06 | **0.000000e+00**（逐只核过，合计精确为 0） |
-| 合计（快照池 46 路只换 live 分数） | 15 | — | — | **+2.992935e-04**（be32 报 +2.993e-04，一致） |
+| 纯浮点（面板股票） | 5（`08da__vol_conc_60` `3f5d__beta_asym` `3f5d__defensive_cool` `c183__low_beta_250` `cc80__vp_div`） | 1–200 | 2.09e-06 | **0.000000e+00**（逐只核过，合计精确为 0） |
+| 只差基准 `sh000300` 的分 | 5（`6ce0__hb_rev` `c183__amihud_illiq_20` `c183__low_vol_60` `c183__max_ret_lottery_20` `c183__turnover_inv_20`） | 1（都是 `sh000300`） | 4.5e-07 | **0.000000e+00**（`sh000300` 不进 `c`；10 路浮点全换，`c` 逐位不变） |
+| 合计（快照池 46 路只换 live 分数） | 15 = 1+4+5+5 | — | — | **+2.992935e-04**（be32 报 +2.993e-04，一致） |
 
 单路贡献：`cc80__shares_change` +2.0109e-05、`c183__ep_value` +1.6909e-06、`2361__liqmom_signal` −2.2916e-06、`cc80__mom_ep_rank2` −5.4161e-06
 （四个单路之和 +1.4092e-05，四路同时换 +1.4160e-05）。
@@ -202,8 +204,19 @@ sha 恰为 `6cc56c3e5cfa3f04…`（第 2 轮）→ **第 3 轮对 weights 的全
 即：快照时 12-30 行已存在且是旧股本口径，之后被**追溯修订**；`cache/val` 没有像 `bar_source_events.jsonl` 那样的修订留痕（文件 mtime 01-01 16:05:52）。
 `sz300394`/`sz300604` 的变化是纯秩位移（`cc80__mom_ep_rank2`：Δ×(n−1) = −1.0000/+0.5000/+0.5000；`2361`：−2.0000/+1.0000/+1.0000）。
 
-**12-30 的潜在未爆弹**：用今天的 `cache/val` 重算 `cc80__shares_change` 的 asof=2026-12-30 分 = −0.0215466（快照 −0.0051407）。
-12-30 的 runs 从未被重算，所以 12-30 快照**目前**没受影响；一旦平台重算 12-30，这 4 路会同样改分。
+**反事实复算（把归因钉死；全部只读、ctx 深拷贝）**：在 live `ctx_2026-12-31` 上**只**把 `valuation["sh688072"].pe_ttm` 换回 52.464202，
+重跑三路读 `ctx["valuation"]` 的信号 → `2361__liqmom_signal` 191/189 只与快照**逐位相同（0 不同）**、`cc80__mom_ep_rank2` 183 只 **0 不同**、
+`c183__ep_value` 191 只只剩 `sh688072` 差 1.09e-10（我代入值的舍入）；`cc80__shares_change` 按「12-30 行 `total_shares`=292,173,270」复算 → 196 只**全部与快照逐位相同**。
+反向核：用今天的 `cache/val` 按 `market.valuation_at` 口径（`date<asof`）复算 `c183__ep_value`/`cc80__shares_change` 的 12-31 分，与 live run **0 不同**。
+→ 12-31 这 4 路的分数差**全部**由 `cache/val` 的 sh688072 12-30/12-31 两行修订解释，无残差。
+
+**12-30 的潜在未爆弹（已量化）**：12-30 的 runs 从未被重算（mtime 仍 12-31 16:37），所以 12-30 快照**目前**没受影响；
+但用今天的 `cache/val` + 未被改写的 `ctx_2026-12-30` 复算：`cc80__shares_change` 196 只里只有 `sh688072` 变（−0.005141→−0.021547，Δ=−0.016406），
+另三路 0 变化（它们取 `date<asof` 的 12-29 行，未被修订）。只换这一路，12-30 的 `c` 0.09183910 → **Δc = +2.038812e-05**
+（比 12-31 的 val4 合计 +1.416e-05 还略大，因为 12-31 有另三路的反向位移）。一旦平台重算 12-30，这个量级会真实发生。
+
+**订正「1.4e-05 是浮点噪声」**：元探 §1 与元工 §12.3 把 +1.4e-05 记为「其余路重跑的浮点差」。实测它 = val4 的 +1.415964e-05，
+而真正的浮点 10 路对 `c` 的贡献**精确为 0**。val 刷新（01-01 16:05，200 个文件）早于第 1 轮重算（19:38），所以这条通道从第 1 轮就在。
 
 **纯浮点 5 路的来源未能归因**：候选 A（把 ctx 里 sh000300 的 12-30 close 3950.5201 回退成 3950.52 后重跑 `3f5d__beta_asym`）已排除
 （0/200 只复现快照分）；共同因素只有 ctx 换版（第 2 轮里 282 个 `cache/bars` + 282 个 `cache/actions_consol` 文件被重写）。
@@ -239,10 +252,13 @@ sha 恰为 `6cc56c3e5cfa3f04…`（第 2 轮）→ **第 3 轮对 weights 的全
    （`top_n/params/weighting/target_exposure/max_single_target/horizon_days/timeout_s/mem_mb/allow_network/engine_cfg`）。
    `compare_registry` 增报该字段变化（键的有无也算变：「写回 null」与「不写」在平台指纹里不等价，我按新算法实测 fp 不同）；
    纯文字补注（thesis/caveats/evidence）**不算**。12-31 实测 0 路。
-4. **信号直读磁盘输入的锚点 `signal_inputs_anchor.json`**（新，§9.2 的直接教训）：现役池里 **21 路**信号在 `factor(ctx)`/模块级**直接 open()** 文件（grep `open(`：`2361` `2ea3` `3f5d__fc_surprise` `4741`×2 `810f`×8 `bb4b__payout_ratio`
-   `cc80__dy` `cc80__earnings_quality` `cc80__shares_change` `e62e__ah_premium_chg`），其中 **3 路**直读 `cache/val`（`2361__liqmom_signal` `c183__ep_value`
-   `cc80__shares_change`），其余读 `cache/forecast`/`cache/fund`/`d624`/`signals/*/local_state`/联网。快照新增该文件：
-   `cache/{val,forecast,fund}` 每个文件的整文件 sha256+size+mtime_ns，并对 val/forecast 另记**点时前缀 sha256**
+4. **信号直读磁盘输入的锚点 `signal_inputs_anchor.json`**（新，§9.2 的直接教训）：现役池里 **19 路**信号在 `factor(ctx)`/模块级**直接 open()** 文件
+   （去注释/docstring 后 grep：`2361` `2ea3` `3f5d__fc_surprise` `4741`×2 `810f`×8 `bb4b__payout_ratio` `cc80__dy` `cc80__earnings_quality`
+   `cc80__shares_change` `e62e__ah_premium_chg`），读 `cache/forecast`/`cache/fund`/`d624`/`signals/*/local_state`/联网快照。
+   **与 `cache/val` 有关的 4 路要分清**（我上一版写「3 路直读」是错的）：只有 **`cc80__shares_change` 真直读 `cache/val` 文件**；
+   `2361__liqmom_signal` 的 `_pe_ttm_asof`（open val）是**死代码**（只有 def、无调用）、`c183__ep_value` 的 `VAL_DIR` **未被使用**——
+   这两路与 `cc80__mom_ep_rank2` 读的是 `ctx["valuation"]`，由平台 `market.valuation_at` 从 `cache/val` 按 `date<asof` 现算。
+   快照新增该文件：`cache/{val,forecast,fund}` 每个文件的整文件 sha256+size+mtime_ns，并对 val/forecast 另记**点时前缀 sha256**
    （只哈希 `date<=asof` 的行：例行 16:05 追加新行不改前缀，**追溯改历史行才改**）；fund 异构只记整文件；未覆盖项如实列在 `not_covered`。
    `drift_check` 增 `signal_inputs` 段：**只报事实、不进 drift 判定**（`n_prefix_changed` / `n_file_changed` / 现缺 / 新增）。
    旧快照无此文件 → `absent`。实测（/tmp 彩排，源只读）：1029 个文件、前缀 1020 个、建快照 +10.3s、drift_check 对账 +0s（整文件没变就跳过解析）。
