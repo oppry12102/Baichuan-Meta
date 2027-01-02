@@ -65,7 +65,10 @@ python3 code/labels.py --all --h 20
 
 - **纪律不变**：我们只用 `data/snapshots/<asof>/`（manifest 冻结）算一切；快照**只追加不改旧**，出现分叉
   **不重新快照、不改快照**。
-- **每天看一眼**：`python3 code/drift_check.py <asof>`（只读；有漂移 rc=1，写 `data/diag/drift_<asof>.json`）；
+- **每天看一眼**：`python3 code/drift_check.py <asof>`（或 `--all` 回看所有快照日；只读；有漂移 rc=1）。
+  漂移账**只追加**：每次落一份不可变记录 `data/diag/drift_<asof>__<UTC>__<sha8>.json`（含 `sampled_at_utc` 与采样时刻的
+  上游 `reports/<asof>.md` 首行「生成时间/触发」+ `state/status.json`），`data/diag/drift_<asof>.json` 只是「最近一次」指针
+  （2027-01-02 元工 be32 指出旧版覆盖写会把同一天上一轮的账吃掉）。
   有漂移记 `reports/` + `reports/failures.md`，并在读出的报告里标一行。
 - **漂移口径（a94c mail#783，2027-01-02）**：`bar_source_events.jsonl` 按事件 `at` 时间戳筛（**不按行序**）；
   `kind=source_upgrade` 的 `tail_day_source_preferred_upgrade` / same_value_source_change 只换 src、close 同值 →
@@ -73,7 +76,10 @@ python3 code/labels.py --all --h 20
   day ≥ asof 的净变化才进 drift 判定。22:00 静默后仍可能变的 bars 只有受控三类：EOD/d093 当日行（16:25/16:32，静默前）、
   结算后 d093 后台审计 + 12h 补取窗（同值换源）、研究员工具写穿（已修）。→ **22:15 快照够用**。
 - **已 settle 日 `runs/*` 只有一次 settle(force) 才会被改写**：信号上架/退役、信号代码 sha 变、config 指纹变、
-  或司衡修平台缺陷后手工 force（都会在 `state/reports/<asof>.md` 首行留 `触发：<reason>`）。没有自动回溯重算路径。
+  或司衡修平台缺陷后手工 force（都会在 **`<stock-live>/reports/<asof>.md`** 首行留 `触发：<reason>`；注意不是 `state/reports/`，
+  2027-01-02 元尺自查订正）。没有自动回溯重算路径——但 2027-01-02 实测 **12-31 一天内被重算了三轮**（手工 force / 改 meta 文字 /
+  指纹算法变更本身），其中「改 meta 纯文字」「指纹算法变更」都会触发平台自动的 `signal_or_cfg_change`：
+  **见漂移先看 `触发：` 行，再看漂移账里采样时刻记下的 reason 与 `last_fingerprint`。**
 - **已经落盘的标签**（`data/labels/`、`data/mother_labels/`）不可覆盖：`labels.py` 发现内容不同 → `[refuse]` 报错不写。
   若 bar 被上游修订导致重算不同，走人工审计（写报告 + 决定是否 ADDENDUM），不静默改数。
 - **标签端 bars 锚点（2027-01-02 加）**：快照新带 `bars_anchor.json`（universe+bench 在 asof 日的 close 原样值
@@ -89,5 +95,18 @@ python3 code/labels.py --all --h 20
   并同时报当日 `scores_changed` / `max_abs_score_delta`。实测 12-31 有 2 路这种情况（4741__evt_first f720a51d→84853f6b、
   4741__evt_subst 50b0621a→3c33f7eb，当日 scores 逐只 0 变化，只在 thesis 末尾追加数据源说明）。
   **注意语义**：`drift=YES` 可能只来自代码换版（分数未变），这是「提醒人看」而不是「数据已漂移」。
-- 2027-01-02 实测：12-30 的 runs 逐字节相同；12-31 有漂移（16/47 信号分数小差，秩相关 ≥0.99994，top20 交集全满；
-  母曲线同 sha）。详见 `reports/2027-01-02-upstream-drift-audit.md`。
+- **池的身份第三元 = meta.json 行为字段**（2027-01-02 元尺补；平台 7857104 起指纹只认 `signal.py` + 行为字段白名单）：
+  `compare_registry` 另报 `meta_behavior_changed`（`top_n/params/weighting/target_exposure/max_single_target/horizon_days/
+  timeout_s/mem_mb/allow_network/engine_cfg`；键的有无也算变，「写回 null」与「不写」在平台指纹里不等价）。
+  纯文字补注（thesis/caveats/evidence）**不算**身份变化，也不触发平台重算。
+- **信号绕过 ctx 直读的磁盘输入（2027-01-02 元尺补）**：池里至少 16 路信号在 `factor(ctx)` 里直接 `open()`
+  `cache/val`、`cache/forecast`、`cache/fund`、`d624`、`signals/*/local_state`。上游追溯修订这些文件**不会**改 registry / signal.py sha /
+  meta 行为字段，却会在下一次重算里改分（实测 `cache/val/sh688072.json` 的 12-30 行 `total_shares` 292,173,270→296,942,120，
+  4 路读 val 的信号在 3 只股票上改分，对 P1 的 `c` 贡献 +1.416e-05）。
+  快照新带 `signal_inputs_anchor.json`：`cache/{val,forecast,fund}` 整文件 sha256+size+mtime_ns，val/forecast 另记**点时前缀 sha256**
+  （只哈希 `date<=asof` 的行：例行 16:05 追加不改前缀，追溯改历史行才改）；未覆盖项如实列在 `not_covered`。
+  `drift_check` 的 `signal_inputs` 段**只报事实、不进 drift 判定**；旧快照无此文件 → `absent`。
+- **12-30/12-31 旧快照的 `signal_inputs` 锚点缺失** → 这两天的输入修订已发生但当时无锚点，只能靠本报告 §9.2 的事后物证。
+- 2027-01-02 实测：12-30 的 runs 逐字节相同（**但今天用 `cache/val` 重算 `cc80__shares_change` 的 12-30 分会变**，见上）；
+  12-31 有漂移（15/47 信号分数差 = e62e 定义修复 59/200 + 4 路 val 修订 3 只 + 5 路纯浮点；母曲线同 sha）。三轮重算的时间线、
+  2×2 分解与物证见 `reports/2027-01-02-upstream-drift-audit.md` §9。

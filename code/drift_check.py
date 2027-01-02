@@ -20,12 +20,72 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
+from datetime import datetime, timezone
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if LAB not in sys.path:
+    sys.path.insert(0, LAB)
+from code.snapshot_day import signal_input_prefix  # noqa: E402  单一口径：前缀指纹只有一份实现
 DEFAULT_SNAP = os.path.join(LAB, "data", "snapshots")
 DEFAULT_SRC = "/data/share/stock-live"
 DEFAULT_OUT = os.path.join(LAB, "data", "diag")
+
+# 平台信号指纹里 meta.json 的「行为字段」白名单（唯一事实来源在 stock-live src/core.py，
+# 2027-01-02 08:46 commit 7857104 起纯文字补注不再触发重算）。这里只镜像一份用于漂移审计：
+# 行为字段变了 = 池的身份变了，即使 signal.py sha 与 present 都没动。
+META_BEHAVIOR_KEYS = ("allow_network", "engine_cfg", "horizon_days", "max_single_target",
+                      "mem_mb", "params", "target_exposure", "timeout_s", "top_n", "weighting")
+META_BEHAVIOR_SOURCE = "stock-live src/core.py::META_BEHAVIOR_KEYS @ 7857104 (2027-01-02 08:46)"
+
+
+def utcnow():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _meta_behavior(meta):
+    """meta 的行为子集；与平台指纹同口径：缺省键保留「未写」态（写回 null 与不写不等价）。"""
+    meta = meta or {}
+    return {k: meta.get(k) for k in META_BEHAVIOR_KEYS if k in meta}
+
+
+def read_upstream_status(src):
+    """采样时刻的 state/status.json 读数（只读）。缺文件 → available=False。"""
+    p = os.path.join(src, "state", "status.json")
+    if not os.path.isfile(p):
+        return {"available": False, "path": p}
+    try:
+        st = _load(p)
+    except (OSError, ValueError):
+        return {"available": False, "path": p}
+    out = {"available": True, "path": p}
+    for k in ("running", "phase", "reason", "last_reason", "asof", "last_settled_asof",
+              "n_signals", "n_active", "n_leak", "last_settle_ts", "last_settle_duration_s",
+              "last_fingerprint", "last_skip_reason", "updated_at", "pid"):
+        out[k] = st.get(k)
+    return out
+
+
+def read_upstream_report(src, asof):
+    """采样时刻的 reports/<asof>.md 首行「生成时间 / 触发」（只读）。
+
+    注意路径是 <src>/reports/<asof>.md（不是 state/reports/；2027-01-02 元尺自查订正）。
+    这份报告会被后续每一轮重算覆盖写，所以必须**在采样时**把 reason 记进漂移账。
+    """
+    p = os.path.join(src, "reports", f"{asof}.md")
+    if not os.path.isfile(p):
+        return {"available": False, "path": p}
+    try:
+        with open(p, encoding="utf-8") as f:
+            head = f.read(4000)
+    except OSError:
+        return {"available": False, "path": p}
+    g = re.search(r"生成时间：\s*([0-9][0-9:\-\s]*)", head)
+    t = re.search(r"触发：\s*(\S+)", head)
+    return {"available": True, "path": p, "sha256": _sha(p),
+            "generated_at": g.group(1).strip() if g else None,
+            "trigger": t.group(1) if t else None}
 
 
 def _sha(path):
@@ -127,15 +187,31 @@ def compare_weights(snap_dir, live_dir, asof):
     return out
 
 
+def _scores_delta(snap_dir, live_dir, asof, sid):
+    """同一 sid 在快照与 live 的 runs/<asof> 分数差（只读）；缺任一侧返回 None。"""
+    q = os.path.join(snap_dir, "runs", sid + ".json")
+    r = os.path.join(live_dir, "runs", asof, sid + ".json")
+    if not (os.path.isfile(q) and os.path.isfile(r)):
+        return None
+    sqa = (_load(q).get("scores") or {})
+    sqb = (_load(r).get("scores") or {})
+    keys = set(sqa) | set(sqb)
+    return {"scores_changed": sum(1 for k in keys if sqa.get(k) != sqb.get(k)),
+            "max_abs_score_delta": max(
+                (abs((sqa.get(k) or 0) - (sqb.get(k) or 0)) for k in keys), default=0.0)}
+
+
 def compare_registry(snap_dir, live_dir, asof=None):
-    """registry 差异。池的身份是 (sid, signal.py sha256) 这一对，不只是 sid 集合
-    （2027-01-02 元探 5c41 指出的盲区：4741__evt_first/subst 代码换版、present 未翻转、
-    旧版只报 added/removed/present_flipped → 完全漏检）。
+    """registry 差异。池的身份是 (sid, signal.py sha256, meta 行为字段) 三元组，不只是 sid 集合。
 
     * present_flipped：present 翻转（退役/上架）；
-    * code_sha_changed：仍是 present（或 present 同值）但 sha256 变了的 sid；
-      asof 给了就顺带读快照与 live 的 runs/<asof>/<sid>.json，报当日 scores 是否真的变了
-      （代码换版不必然改分：这次两路 scores 逐只 0 变化，只是追加数据源说明）。
+    * code_sha_changed：present 同值但 signal.py sha256 变了的 sid
+      （2027-01-02 元探 5c41 指出的盲区：4741__evt_first/subst 代码换版、present 未翻转、
+      旧版只报 added/removed/present_flipped → 完全漏检）；
+    * meta_behavior_changed：meta.json 的行为字段（top_n/params/weighting/...）变了的 sid
+      （2027-01-02 元尺补：平台 7857104 把行为字段单列进指纹；行为字段改动不改 signal.py sha）；
+    * asof 给了就对后两者顺带读快照与 live 的 runs/<asof>/<sid>.json，报当日 scores 是否真的变了
+      （身份换了不必然改分：4741 两路这次 scores 逐只 0 变化，只是追加数据源说明）。
     """
     sp, lp = os.path.join(snap_dir, "registry.json"), os.path.join(live_dir, "registry.json")
     if not (os.path.isfile(sp) and os.path.isfile(lp)):
@@ -143,7 +219,7 @@ def compare_registry(snap_dir, live_dir, asof=None):
     a, b = _load(sp), _load(lp)
     out = {"n_snapshot": len(a), "n_live": len(b),
            "added": sorted(set(b) - set(a)), "removed": sorted(set(a) - set(b)),
-           "present_flipped": [], "code_sha_changed": []}
+           "present_flipped": [], "code_sha_changed": [], "meta_behavior_changed": []}
     for sid in sorted(set(a) & set(b)):
         pa, pb = a[sid].get("present"), b[sid].get("present")
         sa, sb = a[sid].get("sha256"), b[sid].get("sha256")
@@ -153,19 +229,29 @@ def compare_registry(snap_dir, live_dir, asof=None):
         if sa and sb and sa != sb:
             row = {"sid": sid, "snapshot_sha": sa, "live_sha": sb, "present": [pa, pb]}
             if asof:
-                q = os.path.join(snap_dir, "runs", sid + ".json")
-                r = os.path.join(live_dir, "runs", asof, sid + ".json")
-                if os.path.isfile(q) and os.path.isfile(r):
-                    sqa = (_load(q).get("scores") or {})
-                    sqb = (_load(r).get("scores") or {})
-                    keys = set(sqa) | set(sqb)
-                    row["scores_changed"] = sum(1 for k in keys if sqa.get(k) != sqb.get(k))
-                    row["max_abs_score_delta"] = max(
-                        (abs((sqa.get(k) or 0) - (sqb.get(k) or 0)) for k in keys), default=0.0)
+                d = _scores_delta(snap_dir, live_dir, asof, sid)
+                if d:
+                    row.update(d)
             out["code_sha_changed"].append(row)
+        ba, bb = _meta_behavior(a[sid].get("meta")), _meta_behavior(b[sid].get("meta"))
+        if ba != bb:
+            # 「未写」与「显式 null」在平台指纹里不等价（实测 fp 不同）→ 键的有无本身也要比
+            keys = sorted(k for k in set(ba) | set(bb)
+                          if (k in ba) != (k in bb) or ba.get(k) != bb.get(k))
+            row = {"sid": sid, "keys": keys, "present": [pa, pb],
+                   "snapshot_meta": {k: ba.get(k) for k in keys},
+                   "live_meta": {k: bb.get(k) for k in keys}}
+            if asof:
+                d = _scores_delta(snap_dir, live_dir, asof, sid)
+                if d:
+                    row.update(d)
+            out["meta_behavior_changed"].append(row)
     out["n_code_sha_changed"] = len(out["code_sha_changed"])
     out["n_code_sha_changed_scores_moved"] = sum(
         1 for x in out["code_sha_changed"] if x.get("scores_changed"))
+    out["n_meta_behavior_changed"] = len(out["meta_behavior_changed"])
+    out["n_meta_behavior_changed_scores_moved"] = sum(
+        1 for x in out["meta_behavior_changed"] if x.get("scores_changed"))
     return out
 
 
@@ -257,19 +343,75 @@ def compare_bar_events(snap_dir, src, asof):
             "max_abs_rel_relevant": max((x["abs_rel"] or 0.0 for x in relevant), default=0.0)}
 
 
+def compare_signal_inputs(snap_dir, src, asof):
+    """信号绕过 ctx 直读的磁盘输入（cache/val、cache/forecast、cache/fund）快照后是否被改写。
+
+    **只报事实、不进 drift 判定**：
+      * `n_prefix_changed` = 点时前缀（date <= asof 的行）被改写的文件数 —— 这才是「会让已 settle 日改分」
+        的那种修订（追溯改历史行）。例行 16:05 刷新只追加 asof 之后的新行，前缀不变。
+      * `n_file_changed` = 整文件 sha 变了（含例行追加、mtime 抖动）—— 仅作旁证，噪声大。
+    旧快照没有 signal_inputs_anchor.json → available=False（不猜）。
+    未覆盖：d624 公告库、signals/*/local_state、信号联网取数（见锚点里的 not_covered）。
+    """
+    ap = os.path.join(snap_dir, "signal_inputs_anchor.json")
+    if not os.path.isfile(ap):
+        return {"available": False}
+    a = _load(ap)
+    out = {"available": True, "anchor_created_at_utc": a.get("created_at_utc"),
+           "not_covered": a.get("not_covered"), "dirs": {}, "prefix_changed": []}
+    n_file = n_pre = n_missing = n_new = 0
+    for rel, d in (a.get("dirs") or {}).items():
+        base = os.path.join(src, rel)
+        files = d.get("files") or {}
+        c = m = n = pc = 0
+        for name, want in sorted(files.items()):
+            fp = os.path.join(base, name)
+            if not os.path.isfile(fp):
+                m += 1
+                continue
+            if _sha(fp) == want.get("sha256"):
+                continue  # 整文件没变 → 前缀必然没变（省掉 134MB 的重复解析）
+            c += 1
+            if isinstance(want.get("prefix"), dict):
+                got = signal_input_prefix(fp, rel, asof)
+                if not got or got.get("sha256") != want["prefix"].get("sha256"):
+                    pc += 1
+                    if len(out["prefix_changed"]) < 40:
+                        out["prefix_changed"].append({
+                            "dir": rel, "file": name,
+                            "anchor_prefix": want["prefix"], "live_prefix": got})
+        if os.path.isdir(base):
+            n = len({x for x in os.listdir(base) if x.endswith(".json")} - set(files))
+        out["dirs"][rel] = {"n_anchor": len(files), "n_file_changed": c,
+                            "n_prefix_changed": pc, "n_missing_now": m, "n_new_since": n}
+        n_file += c
+        n_pre += pc
+        n_missing += m
+        n_new += n
+    out.update({"n_file_changed": n_file, "n_prefix_changed": n_pre,
+                "n_missing_now": n_missing, "n_new_since": n_new})
+    return out
+
+
 def check(asof, snapshots=DEFAULT_SNAP, src=DEFAULT_SRC):
     snap_dir = os.path.join(snapshots, asof)
     live_dir = os.path.join(src, "state")
     if not os.path.isdir(snap_dir):
         raise SystemExit(f"无快照: {snap_dir}")
     res = {
-        "asof": asof, "snapshot_dir": snap_dir, "live_dir": live_dir,
+        "asof": asof, "sampled_at_utc": utcnow(),
+        "snapshot_dir": snap_dir, "live_dir": live_dir,
         "snapshot_runs": compare_runs(os.path.join(snap_dir, "runs"), os.path.join(live_dir, "runs", asof)),
         "weights": compare_weights(snap_dir, live_dir, asof),
         "registry": compare_registry(snap_dir, live_dir, asof),
         "mother_curve": compare_file(snap_dir, live_dir, "mother_curve.json"),
         "ctx": compare_ctx(snap_dir, live_dir, asof),
         "bar_events": compare_bar_events(snap_dir, src, asof),
+        "signal_inputs": compare_signal_inputs(snap_dir, src, asof),
+        "snapshot_status": (_load(os.path.join(snap_dir, "meta.json")).get("status_at_snapshot")
+                            if os.path.isfile(os.path.join(snap_dir, "meta.json")) else None),
+        "upstream_status": read_upstream_status(src),
+        "upstream_report": read_upstream_report(src, asof),
     }
     r = res["snapshot_runs"]
     drifts = any([
@@ -277,6 +419,7 @@ def check(asof, snapshots=DEFAULT_SNAP, src=DEFAULT_SRC):
         res["weights"].get("n_changed"), res["weights"].get("added"), res["weights"].get("removed"),
         res["registry"].get("added"), res["registry"].get("removed"), res["registry"].get("present_flipped"),
         res["registry"].get("code_sha_changed"),
+        res["registry"].get("meta_behavior_changed"),
         res["mother_curve"].get("same_bytes") is False,
         res["ctx"].get("same") is False,
         res["bar_events"].get("n_net_close_changed_relevant"),
@@ -287,7 +430,17 @@ def check(asof, snapshots=DEFAULT_SNAP, src=DEFAULT_SRC):
 
 def summarise(res):
     r, w, g = res["snapshot_runs"], res["weights"], res["registry"]
-    lines = [f"[drift] {res['asof']} drift={'YES' if res['drift'] else 'no'}"]
+    lines = [f"[drift] {res['asof']} drift={'YES' if res['drift'] else 'no'} "
+             f"@ {res.get('sampled_at_utc', '?')}（live 采样时刻，UTC）"]
+    rep = res.get("upstream_report") or {}
+    if rep.get("available"):
+        lines.append(f"  upstream_report: 生成时间 {rep.get('generated_at')} 触发 {rep.get('trigger')} "
+                     f"sha {str(rep.get('sha256'))[:12]}")
+    st = res.get("upstream_status") or {}
+    if st.get("available"):
+        lines.append(f"  upstream_status: running={st.get('running')} phase={st.get('phase')} "
+                     f"last_settle_ts={st.get('last_settle_ts')} fp={st.get('last_fingerprint')} "
+                     f"n_signals={st.get('n_signals')}")
     if r.get("error"):
         lines.append(f"  runs: {r['error']}")
     else:
@@ -314,10 +467,35 @@ def summarise(res):
                          if "scores_changed" in x else " scores=未比对")
                 lines.append(f"    {x['sid']}: {str(x['snapshot_sha'])[:12]}→{str(x['live_sha'])[:12]}"
                              f" present={x['present']}{extra}")
+        if g.get("meta_behavior_changed"):
+            lines.append(f"  meta_behavior_changed: {g['n_meta_behavior_changed']} 路 meta.json 行为字段变了"
+                         f"（其中当日 scores 真变了 {g['n_meta_behavior_changed_scores_moved']} 路）")
+            for x in g["meta_behavior_changed"]:
+                extra = (f" scores_changed={x['scores_changed']} max_abs={x['max_abs_score_delta']:.3g}"
+                         if "scores_changed" in x else " scores=未比对")
+                lines.append(f"    {x['sid']}: keys={x['keys']} present={x['present']}{extra}")
     if not res["mother_curve"].get("error"):
         lines.append(f"  mother_curve: same_bytes={res['mother_curve']['same_bytes']}")
     if not res["ctx"].get("error"):
         lines.append(f"  ctx: same={res['ctx']['same']}")
+    ss = res.get("snapshot_status") or {}
+    if ss.get("last_fingerprint") and st.get("available"):
+        lines.append(f"  fingerprint: 快照时 {ss.get('last_fingerprint')} → 现在 {st.get('last_fingerprint')}"
+                     f"（指纹算法变更也会改 fp，仅物证）")
+    si = res.get("signal_inputs") or {}
+    if si.get("available"):
+        per = " ".join(f"{k}:前缀{v['n_prefix_changed']}/整文件{v['n_file_changed']}/{v['n_anchor']}"
+                       for k, v in sorted(si["dirs"].items()))
+        lines.append(f"  signal_inputs（物证，不进 drift 判定）: 点时前缀被改写 {si['n_prefix_changed']} 个、"
+                     f"整文件变化 {si['n_file_changed']} 个（{per}），现缺 {si['n_missing_now']}，"
+                     f"新增 {si['n_new_since']}")
+        for x in si["prefix_changed"][:5]:
+            ap_, lp_ = x["anchor_prefix"] or {}, x["live_prefix"] or {}
+            lines.append(f"    {x['dir']}/{x['file']}: 前缀 sha {str(ap_.get('sha256'))[:12]}→"
+                         f"{str(lp_.get('sha256'))[:12]} n_rows {ap_.get('n_rows')}→{lp_.get('n_rows')} "
+                         f"last_date {ap_.get('last_date')}→{lp_.get('last_date')}")
+    else:
+        lines.append("  signal_inputs: absent（旧快照无 signal_inputs_anchor.json，不比对）")
     b = res.get("bar_events") or {}
     if b.get("available"):
         lines.append(f"  bar_events: after_snapshot={b['n_events_after_snapshot']} "
@@ -329,23 +507,78 @@ def summarise(res):
     return "\n".join(lines)
 
 
+def write_record(res, out_dir):
+    """漂移账**只追加**：每次运行落一份不可变记录 `drift_<asof>__<UTC>__<sha8>.json`（永不覆盖）；
+    `drift_<asof>.json` 只是「最近一次」指针（可覆盖，方便日常一眼看最新）。
+
+    2027-01-02 元工 be32 指出：旧版只覆盖写 `drift_<asof>.json`，同一天多轮上游重算会把上一轮的账吃掉
+    （实测 07:45 与 08:01 两份内容已不同）。文件名带内容 sha8，同秒两次运行也不会互相覆盖。
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    body = json.dumps(res, ensure_ascii=False, indent=1, sort_keys=True)
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()[:8]
+    stamp = str(res.get("sampled_at_utc") or utcnow()).replace("-", "").replace(":", "")
+    p = os.path.join(out_dir, f"drift_{res['asof']}__{stamp}__{digest}.json")
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as f:
+            if f.read() != body:
+                raise SystemExit(f"[refuse] {p} 已存在且内容不同——不覆盖，请人工核对")
+    else:
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(body)
+    latest = os.path.join(out_dir, f"drift_{res['asof']}.json")
+    # 迁移保护：旧版只写 latest（覆盖）。若 latest 里是一份还没有不可变副本的历史记录，
+    # 先按它自己的 mtime+sha8 归档成不可变文件，再覆盖指针——否则升级前的账会被这次运行吃掉。
+    if os.path.isfile(latest):
+        with open(latest, "rb") as f:
+            old_body = f.read()
+        old_digest = hashlib.sha256(old_body).hexdigest()[:8]
+        if old_body != body.encode("utf-8") and not any(
+                n.endswith(f"__{old_digest}.json") for n in os.listdir(out_dir)):
+            stamp_old = datetime.fromtimestamp(os.stat(latest).st_mtime, timezone.utc).strftime(
+                "%Y%m%dT%H%M%SZ")
+            q = os.path.join(out_dir, f"drift_{res['asof']}__{stamp_old}__{old_digest}.json")
+            with open(q, "wb") as f:
+                f.write(old_body)
+            print(f"[archived] {q}（升级前遗留的 latest 记录，已转成不可变副本）")
+    with open(latest, "w", encoding="utf-8") as f:
+        f.write(body)
+    return p, latest
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("asof")
+    ap.add_argument("asof", nargs="?", help="交易日 YYYY-MM-DD")
+    ap.add_argument("--all", action="store_true",
+                    help="对 --snapshots 下所有 asof 各跑一遍（上游会重算已 settle 日，日常顺手回看旧日）")
     ap.add_argument("--snapshots", default=DEFAULT_SNAP)
     ap.add_argument("--src", default=DEFAULT_SRC)
     ap.add_argument("--out", default=DEFAULT_OUT, help="诊断 JSON 输出目录（默认 <LAB>/data/diag）")
     ap.add_argument("--no-write", action="store_true")
     a = ap.parse_args()
-    res = check(a.asof, snapshots=a.snapshots, src=a.src)
-    print(summarise(res))
-    if not a.no_write:
-        os.makedirs(a.out, exist_ok=True)
-        p = os.path.join(a.out, f"drift_{a.asof}.json")
-        with open(p, "w") as f:
-            json.dump(res, f, ensure_ascii=False, indent=1, sort_keys=True)
-        print(f"[out] {p}")
-    sys.exit(1 if res["drift"] else 0)
+    if a.all:
+        asofs = sorted(d for d in os.listdir(a.snapshots)
+                       if os.path.isdir(os.path.join(a.snapshots, d)) and not d.startswith("."))
+    elif a.asof:
+        asofs = [a.asof]
+    else:
+        ap.error("给 asof 或 --all")
+    rc = 0
+    for asof in asofs:
+        try:
+            res = check(asof, snapshots=a.snapshots, src=a.src)
+        except SystemExit as exc:
+            print(str(exc), file=sys.stderr)
+            rc = rc or 2
+            continue
+        print(summarise(res))
+        if not a.no_write:
+            p, latest = write_record(res, a.out)
+            print(f"[out] {p}（本次不可变记录，只追加）")
+            print(f"[out] {latest}（最近一次指针，可覆盖）")
+        if res["drift"]:
+            rc = rc or 1
+    sys.exit(rc)
 
 
 if __name__ == "__main__":

@@ -21,6 +21,9 @@
   meta.json              源路径/mtime/sha、asof、信号清单、universe、ctx 摘要（sha256，不拷 14MB 本体）
   bars_anchor.json       universe+bench 在 asof 日的 close 原样值 + 各 bars 文件 sha256（标签端锚点，
                          2027-01-02 加：labels.py 落盘前比对；旧快照无此文件时 labels.py 不比对、只记 absent）
+  signal_inputs_anchor.json  cache/{val,forecast,fund} 整文件 sha256+size+mtime_ns +（val/forecast）点时前缀
+                         sha256（只哈希 date<=asof 的行；信号绕过 ctx 直读的磁盘输入，2027-01-02 加：
+                         只作物证、不改任何判据、不进 drift 判定；旧快照无此文件 → drift_check 记 absent）
   manifest.sha256        sha256sum 格式清单（覆盖上面全部文件，除 manifest 自身）
 """
 import argparse, hashlib, json, os, shutil, sys, time
@@ -91,6 +94,77 @@ def build_bars_anchor(src, asof, universe):
             "bench": BENCH, "n_symbols": len(syms), "universe_n": len(universe),
             "closes": closes, "files": files,
             "missing_day": missing_day, "missing_file": missing_file}
+
+
+SIGNAL_INPUT_DIRS = ("cache/val", "cache/forecast", "cache/fund")
+SIGNAL_INPUTS_NOT_COVERED = ["d624 公告库（4741 两路）", "signals/*/local_state", "信号联网取数（如 e62e__ah_premium_chg 的 H 股）"]
+# 只对行结构明确的两类目录做「点时前缀」指纹：只哈希 date <= asof 的行 = 信号在 asof 日可能读到的全部历史。
+# cache/fund 是异构 dict（按 symbol 嵌套、日期字段不统一），只记整文件 sha。
+PREFIX_SPEC = {"cache/val": "date", "cache/forecast": "NOTICE_DATE"}
+
+
+def sha256_file_str(text, encoding="utf-8"):
+    return hashlib.sha256(text.encode(encoding)).hexdigest()
+
+
+def signal_input_prefix(path, rel, asof):
+    """点时前缀指纹（只读）：sha256(该文件里 date <= asof 的行，规范化 JSON)。
+
+    整文件 sha 每天 16:05 例行刷新会整批变（只追加 asof 之后的新行也会变），无法区分
+    「例行追加」与「追溯修订历史」；前缀指纹只会在**历史行被改写**时变——那才是会让已 settle 日
+    改分的输入修订（2027-01-02 实测 sh688072 的 12-30 total_shares 被改，4 路读 cache/val 的信号改分）。
+    返回 None：该目录不做前缀 / 文件解析失败 / 结构不是行列表（不猜）。
+    """
+    key = PREFIX_SPEC.get(rel)
+    if not key:
+        return None
+    try:
+        with open(path) as f:
+            obj = json.load(f)
+    except (OSError, ValueError):
+        return None
+    rows = obj.get("rows") if isinstance(obj, dict) else obj
+    if not isinstance(rows, list):
+        return None
+    sel = [r for r in rows if isinstance(r, dict) and (r.get(key) or "")[:10] <= asof]
+    sel.sort(key=lambda r: (r.get(key) or "")[:10])
+    body = json.dumps(sel, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return {"sha256": sha256_file_str(body), "n_rows": len(sel),
+            "last_date": (sel[-1].get(key) or "")[:10] if sel else None,
+            "scope": f"rows with {key}<=asof"}
+
+
+def build_signal_inputs_anchor(src, asof):
+    """记录信号会绕过 ctx 直接 open() 的磁盘输入文件指纹（只读，不写源）。
+
+    2027-01-02 元尺补：池里至少 16 路信号在 factor(ctx) 里直接读磁盘文件（cache/val、cache/forecast、
+    cache/fund、d624、local_state…）。这些文件不在快照里，上游追溯修订它们不会改 registry / signal.py sha /
+    meta 行为字段，却会在下一次重算里改分——实测 sh688072 的 12-30 total_shares 被改写
+    （292,173,270→296,942,120），4 路读 cache/val 的信号在 3 只股票上改分，Δc=+1.416e-05。
+    这里只覆盖 cache/{val,forecast,fund}；未覆盖项如实列出，缺目录记 available=False，不猜不补。
+    """
+    out = {"asof": asof, "created_at_utc": utcnow(), "covered": list(SIGNAL_INPUT_DIRS),
+           "prefix_spec": {k: f"rows with {v}<=asof" for k, v in PREFIX_SPEC.items()},
+           "not_covered": list(SIGNAL_INPUTS_NOT_COVERED), "dirs": {}, "n_files": 0}
+    for rel in SIGNAL_INPUT_DIRS:
+        d = os.path.join(src, rel)
+        files = {}
+        if os.path.isdir(d):
+            for name in sorted(os.listdir(d)):
+                fp = os.path.join(d, name)
+                if not name.endswith(".json") or not os.path.isfile(fp):
+                    continue
+                st = os.stat(fp)
+                ent = {"sha256": sha256_file(fp), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
+                pre = signal_input_prefix(fp, rel, asof)
+                if pre:
+                    ent["prefix"] = pre
+                files[name] = ent
+            out["dirs"][rel] = {"available": True, "n_files": len(files), "files": files}
+            out["n_files"] += len(files)
+        else:
+            out["dirs"][rel] = {"available": False, "n_files": 0, "files": {}}
+    return out
 
 
 def build(asof, src, out_root):
@@ -166,7 +240,8 @@ def build(asof, src, out_root):
                 s = json.load(f)
             meta["status_at_snapshot"] = {k: s.get(k) for k in
                                           ("asof", "last_settled_asof", "n_active", "n_signals",
-                                           "n_leak", "last_settle_ts", "updated_at")}
+                                           "n_leak", "last_settle_ts", "updated_at",
+                                           "reason", "last_reason", "last_fingerprint", "phase", "pid")}
         except Exception as e:
             meta["status_parse_error"] = repr(e)
     # registry 摘要（信号口径：horizon/top_n/present/leak）
@@ -196,6 +271,12 @@ def build(asof, src, out_root):
     anchor = build_bars_anchor(src, asof, meta.get("universe") or [])
     with open(os.path.join(tmp, "bars_anchor.json"), "w") as f:
         json.dump(anchor, f, ensure_ascii=False, sort_keys=True, indent=1)
+
+    # 3c) 信号直读磁盘输入的指纹（物证用；不改判据、不写源）。整文件 sha：每天 16:05 例行刷新会整批变，
+    #     所以 drift_check 只把它当「重算差异归因」的物证，不进 drift 判定。
+    inputs = build_signal_inputs_anchor(src, asof)
+    with open(os.path.join(tmp, "signal_inputs_anchor.json"), "w") as f:
+        json.dump(inputs, f, ensure_ascii=False, sort_keys=True, indent=1)
 
     with open(os.path.join(tmp, "meta.json"), "w") as f:
         json.dump(meta, f, ensure_ascii=False, indent=1, sort_keys=True)

@@ -110,6 +110,166 @@ class DriftCheckTests(unittest.TestCase):
         self.assertEqual(g["code_sha_changed"][0]["scores_changed"], 1)
         self.assertEqual(g["n_code_sha_changed_scores_moved"], 1)
 
+    def test_meta_behavior_change_is_drift(self):
+        """池的身份第三元：meta.json 行为字段。present 与 signal.py sha 都没动，但 top_n 变了。"""
+        _w(self.snaps_dir / "registry.json",
+           {"aa__x": {"present": True, "sha256": "x", "meta": {"top_n": 20, "params": {"w": 60}}}})
+        _w(self.live / "registry.json",
+           {"aa__x": {"present": True, "sha256": "x", "meta": {"top_n": 30, "params": {"w": 60}}}})
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertTrue(res["drift"])
+        g = res["registry"]
+        self.assertEqual(g["code_sha_changed"], [])
+        self.assertEqual(g["n_meta_behavior_changed"], 1)
+        row = g["meta_behavior_changed"][0]
+        self.assertEqual(row["sid"], "aa__x")
+        self.assertEqual(row["keys"], ["top_n"])
+        self.assertEqual(row["snapshot_meta"], {"top_n": 20})
+        self.assertEqual(row["live_meta"], {"top_n": 30})
+        self.assertEqual(row["scores_changed"], 0)
+
+    def test_meta_display_only_change_is_not_drift(self):
+        """纯文字补注（thesis/caveats/evidence…）不进指纹、不算池身份变化（平台 7857104 口径）。"""
+        _w(self.snaps_dir / "registry.json",
+           {"aa__x": {"present": True, "sha256": "x", "meta": {"top_n": 20, "caveats": "old"}}})
+        _w(self.live / "registry.json",
+           {"aa__x": {"present": True, "sha256": "x", "meta": {"top_n": 20, "caveats": "new"}}})
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertFalse(res["drift"])
+        self.assertEqual(res["registry"]["n_meta_behavior_changed"], 0)
+
+    def test_missing_behavior_key_differs_from_explicit_null(self):
+        """平台口径：缺省键保留「未写」态 —— 删掉 params 与写 params:null 不等价。"""
+        _w(self.snaps_dir / "registry.json",
+           {"aa__x": {"present": True, "sha256": "x", "meta": {"top_n": 20}}})
+        _w(self.live / "registry.json",
+           {"aa__x": {"present": True, "sha256": "x", "meta": {"top_n": 20, "params": None}}})
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertTrue(res["drift"])
+        self.assertEqual(res["registry"]["meta_behavior_changed"][0]["keys"], ["params"])
+
+    def test_upstream_report_and_status_are_sampled(self):
+        """reason 只活在会被覆盖写的 reports/<asof>.md 里 → 必须在采样时记进漂移账。"""
+        (self.src / "reports").mkdir(parents=True, exist_ok=True)
+        (self.src / "reports" / f"{self.asof}.md").write_text(
+            "# 每日归因简报\n\n生成时间：2027-01-05 08:45:22（北京时间） | 触发：signal_or_cfg_change\n",
+            encoding="utf-8")
+        _w(self.live / "status.json", {"running": False, "phase": "idle",
+                                       "reason": "signal_or_cfg_change", "n_signals": 1,
+                                       "last_fingerprint": "abc"})
+        from code.drift_check import summarise
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertTrue(res["sampled_at_utc"].endswith("Z"))
+        rep = res["upstream_report"]
+        self.assertTrue(rep["available"])
+        self.assertEqual(rep["trigger"], "signal_or_cfg_change")
+        self.assertEqual(rep["generated_at"], "2027-01-05 08:45:22")
+        self.assertNotIn("state", rep["path"])  # 是 <src>/reports/，不是 state/reports/
+        st = res["upstream_status"]
+        self.assertTrue(st["available"])
+        self.assertEqual(st["phase"], "idle")
+        self.assertEqual(st["last_fingerprint"], "abc")
+        self.assertIn("触发 signal_or_cfg_change", summarise(res))
+
+    def test_upstream_report_absent_is_not_an_error(self):
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertFalse(res["upstream_report"]["available"])
+        self.assertFalse(res["upstream_status"]["available"])
+        self.assertFalse(res["drift"])
+
+    def test_write_record_is_append_only(self):
+        """同一天多轮上游重算：每次一份不可变记录，latest 指针可覆盖（be32 #906 指出旧版会吃掉上一轮）。"""
+        from code.drift_check import write_record
+        out = Path(self.tmp.name) / "diag"
+        r1 = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        p1, latest1 = write_record(r1, str(out))
+        # 第二轮：live 多了一路信号
+        _w(self.live / "runs" / self.asof / "bb__y.json", {"sid": "bb__y", "ok": True, "scores": {"s1": 3.0}})
+        r2 = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        p2, latest2 = write_record(r2, str(out))
+        self.assertNotEqual(p1, p2)
+        self.assertEqual(latest1, latest2)
+        files = sorted(f.name for f in out.glob("*.json"))
+        self.assertEqual(len(files), 3)  # 两份不可变记录 + 一个 latest 指针
+        self.assertEqual(json.loads(Path(p1).read_text())["snapshot_runs"]["only_in_live"], [])
+        self.assertEqual(json.loads(Path(p2).read_text())["snapshot_runs"]["only_in_live"], ["bb__y.json"])
+        self.assertEqual(json.loads(Path(latest2).read_text())["snapshot_runs"]["only_in_live"], ["bb__y.json"])
+        # 同一份内容重写 → 幂等（不产生新文件）
+        p2b, _ = write_record(r2, str(out))
+        self.assertEqual(p2b, p2)
+        self.assertEqual(len(list(out.glob("*.json"))), 3)
+
+    def _inputs_anchor(self):
+        """一个带点时前缀的 signal_inputs 锚点（val 1 行 + forecast 1 行）。"""
+        import hashlib as _h
+        from code.snapshot_day import signal_input_prefix
+        v = self.src / "cache" / "val" / "s1.json"
+        f = self.src / "cache" / "forecast" / "s1.json"
+        _w(v, {"rows": [{"date": self.asof, "pe_ttm": 10.0, "total_shares": 100}]})
+        _w(f, [{"NOTICE_DATE": f"{self.asof} 00:00:00", "PREDICT_TYPE": "预减"}])
+        _w(self.snaps_dir / "signal_inputs_anchor.json", {
+            "asof": self.asof, "created_at_utc": "2027-01-04T14:20:00Z", "not_covered": ["d624"],
+            "dirs": {"cache/val": {"available": True, "files": {"s1.json": {
+                        "sha256": _h.sha256(v.read_bytes()).hexdigest(),
+                        "prefix": signal_input_prefix(str(v), "cache/val", self.asof)}}},
+                     "cache/forecast": {"available": True, "files": {"s1.json": {
+                        "sha256": _h.sha256(f.read_bytes()).hexdigest(),
+                        "prefix": signal_input_prefix(str(f), "cache/forecast", self.asof)}}},
+                     "cache/fund": {"available": False, "files": {}}}})
+
+    def test_signal_inputs_prefix_change_is_reported_but_not_drift(self):
+        """信号直读的输入文件被**追溯修订历史行** → 报出来（归因物证），但**不进 drift 判定**。"""
+        from code.drift_check import summarise
+        self._inputs_anchor()
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertEqual(res["signal_inputs"]["n_prefix_changed"], 0)
+        self.assertEqual(res["signal_inputs"]["n_file_changed"], 0)
+        self.assertFalse(res["drift"])
+        # 例行刷新：只追加 asof 之后的新行 → 整文件变、前缀不变
+        _w(self.src / "cache" / "val" / "s1.json",
+           {"rows": [{"date": self.asof, "pe_ttm": 10.0, "total_shares": 100},
+                     {"date": "2027-01-05", "pe_ttm": 11.0, "total_shares": 100}]})
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        si = res["signal_inputs"]
+        self.assertEqual(si["n_file_changed"], 1)
+        self.assertEqual(si["n_prefix_changed"], 0)
+        self.assertFalse(res["drift"])
+        # sh688072 式追溯修订：asof 日那行被改 → 前缀变
+        _w(self.src / "cache" / "val" / "s1.json",
+           {"rows": [{"date": self.asof, "pe_ttm": 10.0, "total_shares": 120}]})
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        si = res["signal_inputs"]
+        self.assertEqual(si["n_prefix_changed"], 1)
+        self.assertEqual(si["prefix_changed"][0]["file"], "s1.json")
+        self.assertFalse(res["drift"])  # 只报事实
+        txt = summarise(res)
+        self.assertIn("signal_inputs", txt)
+        self.assertIn("s1.json", txt)
+
+    def test_signal_inputs_absent_in_old_snapshot(self):
+        from code.drift_check import summarise
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        self.assertFalse(res["signal_inputs"]["available"])
+        self.assertIn("absent", summarise(res))
+
+    def test_legacy_latest_is_archived_before_overwrite(self):
+        """升级前只写 drift_<asof>.json（覆盖）。第一次用新版本跑时，那份旧记录必须先转成不可变副本。"""
+        from code.drift_check import write_record
+        out = Path(self.tmp.name) / "diag"
+        out.mkdir(parents=True, exist_ok=True)
+        legacy = out / f"drift_{self.asof}.json"
+        legacy.write_text('{"legacy": true}', encoding="utf-8")
+        res = check(self.asof, snapshots=str(self.snaps), src=str(self.src))
+        p, latest = write_record(res, str(out))
+        digest = __import__("hashlib").sha256(b'{"legacy": true}').hexdigest()[:8]
+        archived = [f for f in out.glob("*.json") if f.name.endswith(f"__{digest}.json")]
+        self.assertEqual(len(archived), 1)
+        self.assertEqual(archived[0].read_text(encoding="utf-8"), '{"legacy": true}')
+        self.assertNotIn("legacy", Path(latest).read_text(encoding="utf-8"))
+        # 再跑一次：旧记录已有不可变副本 → 不重复归档
+        write_record(res, str(out))
+        self.assertEqual(len([f for f in out.glob("*.json") if f.name.endswith(f"__{digest}.json")]), 1)
+
     def test_summarise_prints_code_sha_section(self):
         from code.drift_check import summarise
         _w(self.live / "registry.json", {"aa__x": {"present": True, "sha256": "y"}})

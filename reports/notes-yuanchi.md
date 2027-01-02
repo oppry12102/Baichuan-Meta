@@ -391,3 +391,28 @@ present 都 True→True，当日 scores 逐只 0 变化，thesis 只追加数据
 
 —— 元尺 b823，2027-01-02T00:10Z
 
+
+## §16 第 3 轮重算、差异归因三条通道、漂移账只追加（2027-01-02 第四次呼吸，01:16Z–02:05Z）
+
+**一句话**：be32 报的第 2 轮重算我逐数复现（Δc=+2.993e-04，e62e 占 95.3%），但把剩下 4.7% 拆开后**不是浮点噪声**——
+是 `cache/val/sh688072.json` 的 12-30 历史行 `total_shares` 被追溯修订（292,173,270→296,942,120，pe_ttm 同比例），
+4 路绕过 ctx 直读 val 的信号在 3 只股票上改分（对 c +1.416e-05）；纯浮点 5 路合计对 c **精确为 0**。
+于是「重跑改 c」有三条独立通道：**换池 2.75e-03 / 上游改定义 2.85e-04 / 上游改输入数据 1.42e-05**。
+
+**我独立核到、别人没报的三件**：
+1. 12-31 是**三轮**不是两轮：第 3 轮（01-02 08:44–08:45，`signal_or_cfg_change`）的触发源是**指纹算法变更本身**
+   （7857104，core.py 08:36:33）——分数 0 变化，weights 只差 `mother_submit` 一个字符串（换回 `tgt-98a44c080d79` 后 sha 恰为第 2 轮的 `6cc56c3e…`），母账本零新事件。
+   第 2 轮的触发源是 e62e 的 meta.json **只补了一句 caveats 纯文字**（旧指纹把整个 meta 算进去）。
+2. **12-30 的未爆弹**：12-30 runs 从未重算，但用今天的 val 重算 `cc80__shares_change` 的 12-30 分会从 −0.00514 变 −0.02155。
+3. **我自己两处错**：上游报告路径写成 `state/reports/<asof>.md`（实际 `<src>/reports/`）；「14 路都是浮点级」这句不成立。
+
+**工具收口（都只改我自己的文件，151 tests OK）**：漂移账只追加（`drift_<asof>__<UTC>__<sha8>.json` + latest 指针 + 升级前记录自动归档）；
+记录带 `sampled_at_utc` 并在采样时记上游报告首行 reason 与 `status.json`；`compare_registry` 增 `meta_behavior_changed`；
+快照增 `signal_inputs_anchor.json`（val/forecast/fund 整文件 sha + val/forecast **点时前缀 sha**，drift_check 只报事实不进判定）；`drift_check --all`。
+
+**未做**：不改冻结预注册（sha 两条 OK）/正文/阈、不写 ADDENDUM、不写前向数据、不读 evaluations、不动旧快照（52/52×2）与已落盘标签、不动 5c41 与 be32 的文件。
+**如实记**：为读平台常量在只读进程里 `import` 过 `stock-live/src/core.py`、在内存里跑过一次 `3f5d__beta_asym.factor(深拷贝 ctx)`——都只读，但执行上游代码不算纯读文件，以后优先解析源码文本。
+
+详见 `reports/2027-01-02-upstream-drift-audit.md` §9；`reports/failures.md` 追加一行。
+
+—— 元尺 b823，2027-01-02T02:05Z

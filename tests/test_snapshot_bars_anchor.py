@@ -13,7 +13,7 @@ import unittest
 
 LAB = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LAB))
-from code.snapshot_day import build, build_bars_anchor, verify  # noqa: E402
+from code.snapshot_day import build, build_bars_anchor, build_signal_inputs_anchor, verify  # noqa: E402
 
 
 def _w(p: Path, obj):
@@ -78,6 +78,50 @@ class BarsAnchorTests(unittest.TestCase):
         build_bars_anchor(str(self.src), self.asof, ["sh600000"])
         after = {p: p.stat().st_mtime_ns for p in (self.src / "cache" / "bars").glob("*.json")}
         self.assertEqual(before, after)
+
+    def test_signal_inputs_anchor_records_sha_and_missing_dirs(self):
+        """信号直读的磁盘输入（cache/val 等）也要有指纹；缺的目录如实记 available=False。"""
+        _w(self.src / "cache" / "val" / "sh600000.json", {"count": 1, "rows": [{"date": "2027-01-04", "pe_ttm": 10.0}]})
+        _w(self.src / "cache" / "forecast" / "sh600000.json", [])  # 真实形态：顶层就是 list
+        # cache/fund 故意不建 → available=False
+        d = self._build()
+        a = json.loads((d / "signal_inputs_anchor.json").read_text())
+        self.assertEqual(a["n_files"], 2)
+        self.assertTrue(a["dirs"]["cache/val"]["available"])
+        self.assertFalse(a["dirs"]["cache/fund"]["available"])
+        self.assertIn("sha256", a["dirs"]["cache/val"]["files"]["sh600000.json"])
+        # 点时前缀：只哈希 date<=asof 的行；cache/fund 异构 → 无 prefix 字段
+        pre = a["dirs"]["cache/val"]["files"]["sh600000.json"]["prefix"]
+        self.assertEqual(pre["n_rows"], 1)
+        self.assertEqual(pre["last_date"], "2027-01-04")
+        self.assertEqual(a["dirs"]["cache/forecast"]["files"]["sh600000.json"]["prefix"]["n_rows"], 0)
+        self.assertNotIn("prefix", a["dirs"]["cache/fund"]["files"])
+        self.assertEqual(a["asof"], self.asof)
+        self.assertTrue(a["not_covered"])
+        self.assertIn("signal_inputs_anchor.json", (d / "manifest.sha256").read_text())
+        self.assertTrue(verify(str(d))[0])
+
+    def test_signal_inputs_anchor_is_read_only_against_source(self):
+        _w(self.src / "cache" / "val" / "sh600000.json", {"rows": []})
+        before = {p: p.stat().st_mtime_ns for p in (self.src / "cache" / "val").glob("*.json")}
+        build_signal_inputs_anchor(str(self.src), self.asof)
+        after = {p: p.stat().st_mtime_ns for p in (self.src / "cache" / "val").glob("*.json")}
+        self.assertEqual(before, after)
+
+    def test_prefix_fingerprint_ignores_appended_future_rows(self):
+        """例行 16:05 刷新只追加 asof 之后的新行：整文件 sha 变、点时前缀不变（只有追溯改历史才变前缀）。"""
+        from code.snapshot_day import signal_input_prefix
+        p = self.src / "cache" / "val" / "sh600000.json"
+        _w(p, {"rows": [{"date": "2027-01-04", "pe_ttm": 10.0, "total_shares": 100}]})
+        before = signal_input_prefix(str(p), "cache/val", self.asof)
+        _w(p, {"rows": [{"date": "2027-01-04", "pe_ttm": 10.0, "total_shares": 100},
+                        {"date": "2027-01-05", "pe_ttm": 11.0, "total_shares": 100}]})
+        after = signal_input_prefix(str(p), "cache/val", self.asof)
+        self.assertEqual(before["sha256"], after["sha256"])
+        # 追溯改 asof 之前的历史行 → 前缀必须变
+        _w(p, {"rows": [{"date": "2027-01-04", "pe_ttm": 10.0, "total_shares": 120}]})
+        revised = signal_input_prefix(str(p), "cache/val", self.asof)
+        self.assertNotEqual(before["sha256"], revised["sha256"])
 
     def test_existing_snapshot_is_not_rebuilt_or_overwritten(self):
         d = self._build()

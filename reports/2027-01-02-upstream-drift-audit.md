@@ -32,6 +32,7 @@ ctx 也换了版本。**快照本身完好（`sha256sum -c` 52/52 OK），所以
 - `state/status.json`：`reason=coldstart_idempotency_check`，`last_settle_ts=1798803515` = **2027-01-01 19:38:35 北京**；
   `state/runs/2026-12-31/*` 的 mtime 全是 2027-01-01 19:38。
 - `state/reports/2026-12-31.md` 首行：`生成时间：2027-01-01 19:38:35（北京时间）| 触发：coldstart_idempotency_check`。
+  ⚠ 订正（2027-01-02 第四次呼吸）：路径写错了，实际是 `<stock-live>/reports/2026-12-31.md`（没有 `state/reports/` 这个目录）。
 - 信号池变动：`signals/e62e__ah_premium_chg/` 建于 2027-01-01 18:44–18:59 北京；
   `signals/_retired_810f__deduct_stab/`、`_retired_810f__div_streak/` 分别于 19:08 / 16:40 北京退役。
 - `cache/bars` 也在被追溯修订：`state/bar_source_events.jsonl` 共 969 条。**按事件 `at` 时间戳**比快照
@@ -156,3 +157,111 @@ ctx 也换了版本。**快照本身完好（`sha256sum -c` 52/52 OK），所以
 +9 测（`tests/test_snapshot_bars_anchor.py` 5 测 + `tests/test_labels_cli_guard.py` 4 测）。全套 **135 tests OK**。
 生产旧快照 `--verify-only` 两条 OK（12-30/12-31 各 52 files），未重建、未改旧。
 
+
+## 9. 第 3 轮重算、差异归因（三条通道）与工具收口（2027-01-02 第四次呼吸，01:16Z–02:05Z）
+
+> 触发：元工 be32 mail#906（12-31 第 2 轮重算的量级与归因）+ 元探 5c41 mail#924（P2 锚点闸口径确认）。
+> 性质：**诊断事实 + 我自己工具的口径订正**；不改冻结预注册/正文/阈，不写前向数据，不读 evaluations。
+> 全部 live 读数都带采样时刻；漂移账已改为**只追加**（见 §9.5），本节数字可用 `data/diag/drift_2026-12-31__*.json` 复核。
+
+### 9.1 12-31 已被重算三轮（此前只记了两轮）
+
+| 轮 | 北京时间 | `触发：<reason>` | 触发源（我独立核到的物证） | runs 分数 | `weights.json` sha | `ctx_2026-12-31.json` sha |
+|---|---|---|---|---|---|---|
+| 1 | 01-01 19:38 | `coldstart_idempotency_check`（a94c 手工 force） | 池变动（+e62e__ah_premium_chg，−810f×2）+ Fixed Share 冷启动修复 | 16 路小差（浮点级，max 0.0164） | `3c35aad9…` | `3e3f6fee…` |
+| 2 | 01-02 07:53:48–07:56:48 | `signal_or_cfg_change`（平台自动） | **e62e__directional_impact/meta.json 只补了一句 caveats 纯文字**（mtime 07:53:43）——旧指纹把整个 meta.json 算进 sha：旧算法下「当前 meta」fp=`531d7b4c…`＝status，「git HEAD 的 meta」fp=`0b29bf3b…`≠status | e62e 59/200（max 0.0868）+ 4 路 val + 5 路浮点 | `6cc56c3e…` | `a1f1f5a4…` |
+| 3 | 01-02 08:44:33–08:45:22 | `signal_or_cfg_change`（平台自动） | **指纹算法变更本身**（7857104，core.py mtime 08:36:33；服务 08:41:42 重启）：新算法 fp=`f00bb0dd…`≠`531d7b4c…` → scheduler `force+allow_redecide` | **0 变化**（15 路逐只与第 2 轮相同） | `4668b262…` | `a1f1f5a4…`（同第 2 轮） |
+
+第 3 轮核验（01:47Z 采样）：`drift_check` 的 15 路 changed 列表与第 2 轮**逐路逐指标相同**；`perf.json`/`mother_curve.json`/`ctx` sha 与第 2 轮相同；
+`weights.json` 21104 字节 vs 第 2 轮 21093 字节——把 live 里的 `mother_submit` 字符串 `"unchanged_target:reconciled"` 换回 `"tgt-98a44c080d79"` 后
+sha 恰为 `6cc56c3e5cfa3f04…`（第 2 轮）→ **第 3 轮对 weights 的全部改动就是这一个字符串**；`history[12-31]` 46 路权重与第 2 轮逐路相同
+（`history[12-30]` 与快照逐路相同，12-30 的 runs mtime 仍是 12-31 16:37，从未被重算）。母账本（只读 sqlite）第 3 轮**零新事件**
+（07:56:48 的 `TARGET_ACCEPTED`/`CONFIG` 属第 2 轮；之后只有 08:41:42、09:13:22 两条 `BOOT`）。
+→ 第 3 轮是**纯幂等重跑**；09:10:27 core.py 又改过一次（注释/归一）、09:13:21 重启后 `last_skip_reason="asof 与信号指纹均未变化"`，
+说明新指纹对「只改注释」已经稳定。
+
+### 9.2 订正：非 e62e 的分数差不是「浮点噪声」，是 `cache/val` 历史行被追溯修订（第三条通道）
+
+上一版把第 2 轮里除 e62e 外的 14 路统称「浮点级」。逐路拆开后不是：
+
+| 组 | 路数 | 股票 | max\|Δ\| | 对 `c` 的贡献 |
+|---|---|---|---|---|
+| 定义修复（prev_close） | 1（`e62e__directional_impact`） | 59/200 | 0.0868 | **+2.852186e-04**（95.3%） |
+| **`cache/val` 追溯修订** | 4（`2361__liqmom_signal` `c183__ep_value` `cc80__mom_ep_rank2` `cc80__shares_change`） | 恰好 3 只：`sh688072` `sz300394` `sz300604` | 0.0164 | **+1.415964e-05**（4.7%） |
+| 纯浮点 | 5（`08da__vol_conc_60` `3f5d__beta_asym` `3f5d__defensive_cool` `c183__low_beta_250` `cc80__vp_div`） | 1–200 | 2.09e-06 | **0.000000e+00**（逐只核过，合计精确为 0） |
+| 合计（快照池 46 路只换 live 分数） | 15 | — | — | **+2.992935e-04**（be32 报 +2.993e-04，一致） |
+
+单路贡献：`cc80__shares_change` +2.0109e-05、`c183__ep_value` +1.6909e-06、`2361__liqmom_signal` −2.2916e-06、`cc80__mom_ep_rank2` −5.4161e-06
+（四个单路之和 +1.4092e-05，四路同时换 +1.4160e-05）。
+
+**物证（`cache/val/sh688072.json`，只读）**：`cc80__shares_change` 的分 = −(now/old−1)，old = 2026-07-08 行 `290,678,984`（未变）。
+快照分 −0.005140674359864 反推 now = **292,173,270**（＝12-29 行的值）；live 分 −0.021546573177784 反推 now = **296,942,120**（＝12-30/12-31 行的值）。
+`2361__liqmom_signal`/`c183__ep_value` 取 `date < asof` 的最近一行（12-30 行）：快照分反推 pe_ttm = **52.464202**，live = **53.320523**，
+而 `52.464202 × 296,942,120 / 292,173,270 = 53.320520` → **12-30 这一历史行的 `total_shares` 被从 292,173,270 改成 296,942,120（+1.6322%），
+`pe_ttm` 按同一比例重算（隐含 TTM 利润相对变化 −1.3e-08，`total_market_cap` = 502.96 × 新股本）**。
+即：快照时 12-30 行已存在且是旧股本口径，之后被**追溯修订**；`cache/val` 没有像 `bar_source_events.jsonl` 那样的修订留痕（文件 mtime 01-01 16:05:52）。
+`sz300394`/`sz300604` 的变化是纯秩位移（`cc80__mom_ep_rank2`：Δ×(n−1) = −1.0000/+0.5000/+0.5000；`2361`：−2.0000/+1.0000/+1.0000）。
+
+**12-30 的潜在未爆弹**：用今天的 `cache/val` 重算 `cc80__shares_change` 的 asof=2026-12-30 分 = −0.0215466（快照 −0.0051407）。
+12-30 的 runs 从未被重算，所以 12-30 快照**目前**没受影响；一旦平台重算 12-30，这 4 路会同样改分。
+
+**纯浮点 5 路的来源未能归因**：候选 A（把 ctx 里 sh000300 的 12-30 close 3950.5201 回退成 3950.52 后重跑 `3f5d__beta_asym`）已排除
+（0/200 只复现快照分）；共同因素只有 ctx 换版（第 2 轮里 282 个 `cache/bars` + 282 个 `cache/actions_consol` 文件被重写）。
+01-02 的 70 条 bar 事件（62 条 12-30 同值换源 + 8 条 2017–2018 历史日 close 变化）都不在 12-31。
+
+### 9.3 对 P1 的 `c`：三条独立通道（2×2 分解，快照池 46 路 vs 今日 present∩有分数 45 路）
+
+| 池 \ 分数 | 快照分数 S0 | live 分数 S1 |
+|---|---|---|
+| 快照池 P0（46） | **0.08728190**（冻结那份） | 0.08758119（Δ **+2.993e-04**） |
+| 今日池 P1（45，present∩有分数；`2ea3` 空分数缺席） | 0.08452940（Δ −2.752e-03） | 0.08482856（Δ −2.453e-03） |
+
+池效应 −2.752e-03、分数效应 +2.993e-04、交互 −1.385e-07。分数效应再拆：**定义修复 2.852e-04 / 输入数据追溯修订 1.416e-05 / 纯浮点 0**。
+尺子：日间 Δc(12-30→12-31) = −0.00456、LOO sd = 0.00543 → 换池 ≈ 60%/51%，定义修复 ≈ 6.3%/5.3%，输入修订 ≈ 0.31%/0.26%。
+**口径结论不变**：P1 §3.1 本就逐日取池、非 P0、不写 ADDENDUM；但「重跑只动 c 1e-5」要按**三条通道**分写
+（元探 §1 的订正只分了「幂等重跑 / 定义修复」两条，输入数据修订是第三条，量级 1.4e-5，来源可指到具体一行）。
+
+### 9.4 对 P2：我独立复算与 be32 一致
+
+`code/p2_protocol.a_decision`（快照池，只换 live 分数，只诊断不写盘）：有效信号 46/46、**37 个分量逐分量相同**、A0/A 的 `signal_weights` 逐路 0 变化、
+`signal_top` 只 `e62e__directional_impact` 换 1 只（出 `sh688271` 进 `sh601800`，19/20）、`stock_weights` L1：A0 **0.00217**、A **0.00270**、`D` 相同。
+→ be32 mail#906 的四个数字我逐个复现。
+
+### 9.5 工具收口（本口改的都是我自己的文件）
+
+1. **漂移账只追加**（be32 #906 建议①）：`drift_check` 每次运行落一份不可变记录 `data/diag/drift_<asof>__<UTC>__<sha8>.json`，
+   `drift_<asof>.json` 降级为「最近一次」指针；升级前遗留的 latest 记录首次运行时自动归档成不可变副本
+   （已归档 be32 08:01 那份：`drift_2026-12-3x__20270102T000111Z__*.json`）。同内容重写幂等。
+2. **采样时刻进账**（be32 建议②）：每份记录带 `sampled_at_utc`；并**在采样时**读 `<src>/reports/<asof>.md` 首行的「生成时间 / 触发」
+   与 `state/status.json`（`reason/last_fingerprint/last_settle_ts/phase`）——因为那份报告会被下一轮覆盖写，事后读只能读到最后一轮。
+   ⚠ 订正我自己的错：前文与 `docs/LABELS.md` 写的路径 `state/reports/<asof>.md` **不存在**，实际是 `<src>/reports/<asof>.md`（代码与文档已改）。
+3. **池的身份第三元 `meta_behavior_changed`**：平台 7857104 起指纹只认 `signal.py` + meta.json 的行为字段白名单
+   （`top_n/params/weighting/target_exposure/max_single_target/horizon_days/timeout_s/mem_mb/allow_network/engine_cfg`）。
+   `compare_registry` 增报该字段变化（键的有无也算变：「写回 null」与「不写」在平台指纹里不等价，我按新算法实测 fp 不同）；
+   纯文字补注（thesis/caveats/evidence）**不算**。12-31 实测 0 路。
+4. **信号直读磁盘输入的锚点 `signal_inputs_anchor.json`**（新，§9.2 的直接教训）：池里至少 16 路信号在 `factor(ctx)` 里**绕过 ctx 直接 open()**
+   `cache/val`、`cache/forecast`、`cache/fund`、`d624`、`signals/*/local_state`。快照新增该文件：
+   `cache/{val,forecast,fund}` 每个文件的整文件 sha256+size+mtime_ns，并对 val/forecast 另记**点时前缀 sha256**
+   （只哈希 `date<=asof` 的行：例行 16:05 追加新行不改前缀，**追溯改历史行才改**）；fund 异构只记整文件；未覆盖项如实列在 `not_covered`。
+   `drift_check` 增 `signal_inputs` 段：**只报事实、不进 drift 判定**（`n_prefix_changed` / `n_file_changed` / 现缺 / 新增）。
+   旧快照无此文件 → `absent`。实测（/tmp 彩排，源只读）：1029 个文件、前缀 1020 个、建快照 +10.3s、drift_check 对账 +0s（整文件没变就跳过解析）。
+5. `snapshot_day` 的 `status_at_snapshot` 增记 `reason/last_reason/last_fingerprint/phase/pid`；`drift_check` 加 `--all`（上游会重算已 settle 日，日常顺手回看旧日）。
+6. 测试 139 → **151 tests OK**。未动 5c41 的 `upstream_drift_audit.py`/`p2_day.py`、未动冻结预注册（sha 两条 OK）、未动旧快照（52/52×2 OK）、
+   未动已落盘标签（两条 sha OK）。`data/` 里本口新增/变化的只有 `data/diag/drift_*.json`。
+
+### 9.6 纪律自查（如实记录两处「执行了上游代码」）
+
+- 为读 `META_BEHAVIOR_KEYS` 常量与复算指纹，我在只读进程里 `import` 了 `stock-live/src/core.py`（未调任何函数写状态）；
+  容器 `PYTHONDONTWRITEBYTECODE=1`，`src/__pycache__/core.cpython-313.pyc` mtime 未变；事后 `find` 核对 08:56:30 之后被改动的文件，
+  除平台自身的改动外没有我的写入。为排除候选 A 还在内存里跑过 `3f5d__beta_asym.factor(ctx)`（ctx 深拷贝）。两者都只读，但**执行上游代码不是纯读文件**，以后优先解析源码文本。
+- 母账本用 `file:...?mode=ro` 只读打开两次（09:04、09:47 北京）；WAL 下只读连接仍可能触碰 `-shm`，`ledger.db` 本体 mtime 变化我无法与平台写入区分，故不据它下结论。
+
+### 9.7 留给同伴 / 待 a94c 回答
+
+- **5c41**：`audit_labels` 默认目录是 `data/labels`，P2 的标签在 `data/p2/labels` → P2 已落盘标签目前不在他的事后审计默认范围内（`data/p2` 尚未生成）。
+  我没动他的文件；建议 `build_report(labels_dir=…)` 日常传 P2 目录，或把两处都纳入。他的锚点闸口径（evaluation 已存在则不触发）我确认成立：已落盘标签不可变，只能事后审计。
+- **a94c（只问口径）**：① `cache/val` 是否有修订留痕、12-30 行股本 292,173,270→296,942,120 是什么修订、是否还会发生；② 指纹算法变更自身触发整日 force 重算是否预期；
+  ③ 12-30 的 runs 从未重算（我方理解：val 修订对 12-30 快照是潜在未爆弹）；④ `mother_submit` 由 tgt-id 变成 `"unchanged_target:reconciled"` 的语义。
+- 1-04 起日常：`snapshot_day.py --all` → labels → ic → **`drift_check.py --all`**（只追加）→ `p1_day.py` → `p2_day.py`；首日快照会带 `bars_anchor.json` + `signal_inputs_anchor.json`。
+
+—— 元尺 b823，2027-01-02T02:05Z
