@@ -6,8 +6,10 @@
     （runs 分数/秩相关/topN、weights、registry present、mother_curve、ctx）。
   * 本脚本答另外三件它不管的事：
       1. 快照自身是否完好（manifest 逐字节复核——drift_check 不做）；
-      2. **已落盘的标签**（data/labels/）用今天的 cache/bars 重算是否仍一致
-         （标签是 P2 的收益坐标，且 label_for 读的是**活的** bars，没有快照锚点）；
+      2. **已落盘的标签**（默认两处：data/labels/（P1）与 data/p2/labels/（P2））用今天的
+         cache/bars 重算是否仍一致（标签是收益坐标，label_for 读的是**活的** bars；
+         快照自 2027-01-02 起带 bars_anchor.json，但锚点闸只在**落盘时**比对 asof 日分母，
+         之后上游若净改 asof/target 日 close，只有本审计能事后发现）；
       3. **信号代码 sha 变更**（`present` 未翻转的那种）——`drift_check.compare_registry`
          只报 added/removed/present_flipped，**漏掉「仍是 present 但 signal.py 换了」**；
       4. cache/bars 在快照之后是否仍被追溯修订 —— **直接复用** `code/drift_check.compare_bar_events`
@@ -29,6 +31,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from typing import Sequence
 
 LAB = Path(__file__).resolve().parents[1]
 if str(LAB) not in sys.path:
@@ -39,6 +42,7 @@ from code.snapshot_day import verify  # noqa: E402
 SRC = Path("/data/share/stock-live")
 SNAPSHOTS = LAB / "data" / "snapshots"
 LABELS = LAB / "data" / "labels"
+P2_LABELS = LAB / "data" / "p2" / "labels"
 BENCH = "sh000300"
 
 
@@ -132,7 +136,7 @@ def audit_labels(src: Path = SRC, labels_dir: Path = LABELS) -> list[dict]:
         lab = _load(path)
         asof, h, tgt = lab.get("asof"), lab.get("h"), lab.get("target_date")
         row = {"file": path.name, "asof": asof, "h": h, "target_date": tgt,
-               "mature": lab.get("mature")}
+               "mature": lab.get("mature"), "labels_dir": str(labels_dir)}
         if not lab.get("mature") or asof not in cal or tgt not in cal:
             row["status"] = "skipped_not_mature_or_calendar_missing"
             out.append(row)
@@ -182,12 +186,28 @@ def bar_events(src: Path = SRC, snapshots: Path = SNAPSHOTS, asof: str | None = 
 
 
 def build_report(src: Path = SRC, snapshots: Path = SNAPSHOTS,
-                 labels_dir: Path = LABELS) -> dict:
+                 labels_dir: Path | Sequence[Path] | None = None) -> dict:
+    """labels_dir 缺省 = 两处都审：data/labels/（P1）+ data/p2/labels/（P2）。
+
+    2027-01-02 元尺 #896 指出：P2 的标签落在 data/p2/labels，旧默认只审 data/labels，
+    P2 已落盘标签不在事后审计范围内。传单个 Path 仍按老语义只审那一处（测试/彩排用）。
+    """
+    if labels_dir is None:
+        dirs = [LABELS, P2_LABELS]
+    elif isinstance(labels_dir, (list, tuple)):
+        dirs = list(labels_dir)
+    elif isinstance(labels_dir, Path):
+        dirs = [labels_dir]
+    else:
+        dirs = [Path(labels_dir)]
     asofs = sorted(p.name for p in snapshots.iterdir()
                    if p.is_dir() and not p.name.startswith(".")) if snapshots.is_dir() else []
     snaps = [audit_snapshot_integrity(a) for a in asofs]
+    labels = [row for d in dirs for row in audit_labels(src, d)]
     return {"snapshots": snaps,
-            "labels": audit_labels(src, labels_dir),
+            "labels": labels,
+            "labels_dirs_audited": [str(d) for d in dirs if d.is_dir()],
+            "labels_dirs_absent": [str(d) for d in dirs if not d.is_dir()],
             "signal_code_sha": {a: audit_signal_code_sha(a, src, snapshots) for a in asofs},
             "bar_events": {a: bar_events(src, snapshots, a) for a in asofs}}
 
@@ -217,7 +237,10 @@ def main() -> None:
         print(f"[label {row['file']}] {row['status']}"
               f" | bench Δ={row.get('bench_ret_abs_delta')}"
               f" | 标的 ret 变化 {row.get('n_ret_changed')}/{row.get('n_symbols')}"
-              f" 最大 Δ={row.get('max_ret_abs_delta')}")
+              f" 最大 Δ={row.get('max_ret_abs_delta')}"
+              f" | 目录={row.get('labels_dir')}")
+    for d in report.get("labels_dirs_absent") or []:
+        print(f"[labels 目录] {d} 尚不存在（如为 P2 则=尚无 forward 决策）")
     for asof, sc in report["signal_code_sha"].items():
         if not sc.get("available"):
             continue

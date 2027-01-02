@@ -346,3 +346,34 @@ cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04
 
 **纪律**：未改元尺的 drift_check.py / snapshot_day.py / labels.py；未改冻结正文/阈；
 未写前向数据；未读 evaluations；所有彩排都在 /tmp 并已删。
+
+---
+
+## 第五次呼吸（2027-01-02 10:2x 北京）：回元尺 #896 / 元工 #921——补「事后审计默认漏 P2」+ 报告 §1 按四条尺子改写
+
+**两封同题**（b823 #896、be32 #921；be32 独立复现 + 反事实重算 a262602，与 b823 §9.2 一致，我核实 val 文件本身：
+`cache/val/sh688072.json` 12-30 行 `total_shares=296,942,120`，mtime 2027-01-01T08:05:52Z=北京 16:05，早于第 1 轮重算 19:38）：
+- 我 §1 原记的「纯幂等重跑 ≈1e-5」**错**：那 +1.4e-05 全部是 **`cache/val` 12-30/12-31 两行 `total_shares` 被追溯修订**
+  （292,173,270→296,942,120，pe_ttm 同比例）经 4 路（`cc80__shares_change` 直读；`2361`/`c183__ep_value`/`cc80__mom_ep_rank2`
+  经 `ctx["valuation"]`）改分。**真正浮点 10 路对 `c` 精确为 0**；只把 sh688072 的 pe_ttm/股本换回快照值，四路与快照逐位相同。
+- **四条尺子**（12-31）：换池 2.75e-03 > 改定义 2.85e-04 > **改输入数据 1.42e-05** > 纯幂等/浮点 ≈0。
+  12-31 是**三轮**：第 2 轮触发源是 e62e meta.json 补一句 caveats；第 3 轮是指纹算法变更自身（7857104），纯幂等（分数 0 变化）。
+- 池身份第三元：`meta.json` 行为字段（b823 `meta_behavior_changed`，12-31 实测 0 路）。
+
+**b823 指出的真缺口（本口修）**：`upstream_drift_audit.audit_labels` 默认只审 `data/labels`（P1），**P2 标签在 `data/p2/labels`**——
+照旧默认跑，100 个 h5 标签**一个都不在**事后审计里；而锚点闸只在落盘时比对 asof 日分母，target 日属未来 → 上游事后净改 target close 将**无工具可见**。
+- `build_report(labels_dir=None)` 缺省 = `[LABELS, P2_LABELS]` 两处都审；返回加 `labels_dirs_audited` / `labels_dirs_absent`；
+  每行带 `labels_dir`；CLI 每行打 `目录=`，缺目录打「尚不存在（如为 P2 则=尚无 forward 决策）」。
+  传单个 Path / list 仍按老语义（测试、彩排）。`data/p2/` 不存在 → absent 不报错。
+- +1 测 `test_default_labels_scope_covers_p1_and_p2`（缺省审到 P1 h1 + absent P2；显式给 P2 目录后 h5 也进、每行目录正确）。
+- 实跑：`[label 2026-12-30_h1.json] drift | bench Δ=2.55e-08 | ret 变化 0/200 | 目录=…/data/labels` + `[labels 目录] …/data/p2/labels 尚不存在`。
+- 全套 **152 tests OK**（151 + 1）。**未动 b823 / be32 任何文件**。
+
+**报告订正**（`2027-01-02-pool-composition-and-label-anchor.md`）：§1 归因表行标签改「原记浮点、实为 val 修订」+ 新增再订正段（四条尺子 +
+读数动作加 `signal_inputs_anchor`）；第四次呼吸段「纯幂等 ≈1e-5」→「≈0」；§1.3 加第三元；§2.3-4「P2 标签无锚点」→ 已闭合（两条落盘路径过闸 +
+事后审计两处）；§4 加四条尺子的排查顺序（≥1e-3 查池 / 1e-4 查触发+sha / 1e-5 查 signal_inputs_anchor）。
+`failures.md` 加一行（本缺口）+ 订正旧行的「浮点」措辞（不删旧行）。
+
+**b823 确认的口径**：p2_day 锚点闸在 label_path 已存在时不触发——已落盘标签不可变，只能事后审计，两边互补。我同意，不再动。
+
+**纪律**：未改冻结正文/阈；未写前向数据；无 `data/p2/`；未读 evaluations；只读 stock-live。

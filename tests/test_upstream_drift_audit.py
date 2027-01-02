@@ -231,6 +231,51 @@ class ReadOnlyCliTests(unittest.TestCase):
         self.assertIn("labels", report)
         self.assertIn("bar_events", report)
 
+    def test_default_labels_scope_covers_p1_and_p2(self):
+        """2027-01-02 元尺 #896：P2 标签在 data/p2/labels，旧默认只审 data/labels → 漏 P2。
+
+        缺省必须两处都审；不存在的目录（如尚未生成的 data/p2）只是 absent，不报错。
+        每行带 labels_dir，按目录逐个跑时才分得清是 P1 还是 P2 的标签。
+        """
+        import tempfile
+        from code import upstream_drift_audit as uda
+        old1, old2 = uda.LABELS, uda.P2_LABELS
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # P1 侧夹具（与 LabelDriftTests 同构）：12-30 h1 标签，bars 未变 → identical
+            _write(root / "cache" / "bars" / "sh000300.json", {"bars": {
+                "2026-12-30": {"close": 100.0}, "2026-12-31": {"close": 101.0}}})
+            _write(root / "cache" / "bars" / "sh600000.json", {"bars": {
+                "2026-12-30": {"close": 10.0}, "2026-12-31": {"close": 11.0}}})
+            _write(root / "labels" / "2026-12-30_h1.json", {
+                "asof": "2026-12-30", "h": 1, "mature": True, "target_date": "2026-12-31",
+                "bench_ret": 101.0 / 100.0 - 1.0,
+                "labels": {"sh600000": {"ret": 11.0 / 10.0 - 1.0}},
+            })
+            p2 = root / "p2" / "labels"
+            _write(p2 / "2026-12-30_h5.json", {
+                "asof": "2026-12-30", "h": 5, "mature": True, "target_date": "2026-12-31",
+                "bench_ret": 0.01, "labels": {"sh600000": {"ret": 0.1}},
+            })
+            uda.LABELS = root / "labels"
+            uda.P2_LABELS = root / "no_such_p2"
+            try:
+                rep = build_report(src=root, snapshots=root / "snaps")
+                files = sorted(r["file"] for r in rep["labels"])
+                self.assertEqual(files, ["2026-12-30_h1.json"])
+                self.assertEqual(rep["labels"][0]["labels_dir"], str(root / "labels"))
+                self.assertEqual(rep["labels_dirs_absent"], [str(root / "no_such_p2")])
+                self.assertEqual(rep["labels_dirs_audited"], [str(root / "labels")])
+                # 显式传 P2 目录（列表形式）→ 审到 P2 的 h5 标签
+                uda.P2_LABELS = p2
+                rep2 = build_report(src=root, snapshots=root / "snaps")
+                self.assertEqual(sorted(r["file"] for r in rep2["labels"]),
+                                 ["2026-12-30_h1.json", "2026-12-30_h5.json"])
+                dirs = {r["file"]: r["labels_dir"] for r in rep2["labels"]}
+                self.assertEqual(dirs["2026-12-30_h5.json"], str(p2))
+            finally:
+                uda.LABELS, uda.P2_LABELS = old1, old2
+
 
 if __name__ == "__main__":
     unittest.main()
