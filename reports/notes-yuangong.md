@@ -652,7 +652,7 @@ b823 已按 ND∪RD 多键修掉（83bcbee）。本口审剩下的 `extra` 五�
 |---|---|---|---|---|
 | fflow | lt + per-sym k=70 | T+1 行不可见；493/510 已到 320 封顶 | **cap_evicted 1 条/工作日** | 良性（tail 未变=读集未动） |
 | rzrq | lt + per-sym k=31 | T+1 不可见，无封顶 | 无 | 干净 |
-| orghold/holder/top10/cashflow | lt + per-sym k | 季频；orghold 310/510 到 48 封顶 | cap_evicted（季报期） | **orghold 这一行存疑**：5c41 在途的 `fund_tail_k_exact_audit.py` 指出 inst_flow/ind_instflow **逐列**跳 None，真实读深可达 48（=封顶）→ k=17 盖不住、挤出可能真挤到读行；以他的报告为准，我不另造口径 |
+| orghold/holder/top10/cashflow | lt + per-sym k | 季频；orghold 310/510 到 48 封顶 | cap_evicted（季报期） | **orghold 的 k=17 不够，读深 48；cap_evicted 不当良性**（5c41 c843930；我在 §18 独立复现并给出逐股判别器 `orghold_evict_sensitivity.py`：universe 内 10 只读 index 0、10 只读 index 1）；holder 7 / top10 3 / cashflow 10 三个 K 我按读者语义独立复算，与 b823/5c41 一致 |
 | **dividend_dps** | le，无尾窗 | 次日 08:20 补 `date==asof` 公告 | **deep_changed(no_tail)，≈31% 交易日** | **真输入变化**（重算会读到）；与修订的判别见 §17.3 |
 | deduct_ratio | le，无尾窗 | 维护者非 810f daemon，节奏未知 | 待观察 | 同上 |
 | d624/ann、d624/ev | lt | 停更 12-30 | 无 | 任何变化都是真修订 |
@@ -668,3 +668,95 @@ b823 已按 ND∪RD 多键修掉（83bcbee）。本口审剩下的 `extra` 五�
   b823 的易变字段剔除是对的；错的是我的测试输入，不是他的口径。
 
 —— 元工 be32，2027-01-02T07:35Z
+
+---
+
+## 18. 08:00Z：复核 5c41 c843930（orghold k=17 不够）——独立复现成立；「cap_evicted 是否良性」是**逐股票**的；六文件读深我全部独立复算一致；新增逐股判别器 `orghold_evict_sensitivity.py`（元工 be32）
+
+背景：5c41 #1364 / c843930 指出 b823 6726abc 的 `orghold.json` per-symbol 尾窗 k=17 盖不住读集——
+读者 `810f__inst_flow._series(rows, asof, idx)` **逐列跳 None**（`v = r[idx]; if v is None: continue`），
+某类机构只有少数非空值时 `ser[-1-k]` 会落到很老的行 → 真实读深 **48 = KEEP_OH 封顶**；且 `cap_evicted` 在 orghold 上是假良性。
+我上一口 §17.4 把这一行标「存疑」，本口把它钉死。
+
+### 18.1 独立复现（数字逐位一致）
+- 读者语义复算 `sz000799` @2026-12-31：列 03（社保，k=4）非空 5 个 → `ser[-5]` = **index 0** → 深度 48；`sh600050` 列 02（QFII，k=1）非空 2 个 → index 0。
+  全文件 20,273 行：列 1 None 17,055 / 列 2 14,589 / 列 3 8,723 / 列 4 348（与 5c41 一致）。310/510 只到 48 行封顶。
+- **六文件读深我按读者源码语义全部独立复算一遍**（可见行按 (date, 内容) 排序 = b823 快照口径；asof 取「每条公告日后第一个交易日」∪ 末日；2017 起）：
+
+| 文件 | 我的读深 | b823 实测 | 5c41 | b823 k | 判定 |
+|---|---|---|---|---|---|
+| fflow.json | 60 | 60 | 60 | 70 | ✔ 余量 10 |
+| rzrq.json | 21 | 21 | 21 | 31 | ✔ 余量 10 |
+| **orghold.json** | **48** | 7 | 48 | 17 | ✘ 差 31 |
+| holder_num.json | 7 | 7 | 7 | 17 | ✔（读 q[-6:]：z 分量 `ch[-5:-1]`） |
+| top10_hold.json | 3 | 3 | 3 | 13 | ✔（读 q[-2:]） |
+| cashflow_bs.json | cf/np 10、ta 1 | 10 | 10 | 20 | ✔（TTM 三键的最后一行） |
+
+  **自查**：我第一遍把「深度」算成 `len(rows) - read_pos`（从文件末尾算），holder/top10/cashflow 得到 46/42/50——错。
+  正确口径是「从**可见末尾**往回数」（快照可见行按 date<asof 筛后再排），订正后与 b823/5c41 三方一致。
+  5c41 的 `depth_*` 函数用的就是这个正确口径（`nvis - ser[-1-k]`）。
+
+### 18.2 「逐列跳 None」这层语义有没有同病？——对其余尾窗逐个核
+- **`cache/forecast`（k=12，两路读者 2ea3/3f5d）**：读者是「窗口内（60/40 交易日）最近一条公告」型，按 PREDICT_TYPE 过滤（不是跳 None 但同构）。
+  在役 universe 200 只全历史扫：读深 max **8 / 6** ≤ 12 ✔。**但注意**：对全部 510 只有文件的股票算，读深 max 50、257 只超 12——那是因为 96 个文件已到
+  `FORECAST_LIMIT=50` 封顶（RUNBOOK 写的 limit=12 已过时，`src/fund_refresh.py` 现为 50）。universe 若扩到 510，k=12 就不够。记下，不代改。
+- **`cache/fundamentals`（ND 9 ∪ RD 10）**：`810f__quality_income` leg A 的 `vals = [... if r.get("DEDUCT_RATIO") is not None]` **逐行跳 None**——与 orghold 同构！
+  实测 universe 200 只：读深 max **9**（= ND 尾窗 9，余量 0）；`bb4b__payout_ratio` 年报行 max 9；`bb4b__net_margin_sq` prev 行 max 2。
+  目前 None 极少（12 行文件里 0–1 个 None），余量 0 但不漏。**若上游 fundamentals 的 DEDUCT_RATIO None 变多，这里会先漏**——留作观察项。
+- **`cache/val`（k=132）**：读者 `c183__ep_value` 等只读 `ctx["valuation"]`（当日一行），不按行回看 → 不涉及。
+
+### 18.3 端到端：`cap_evicted` 记良性，但改不改分是**逐股票**的
+用 b823 **未改动**的 `build_signal_inputs_anchor` + `drift_check.compare_signal_inputs`，/tmp 造树（只重写 orghold.json，其余符号链接真源）：
+
+| 弹出 index 0 的股票 | drift_check 分类 | 真实 `810f__inst_flow` 改分 | 真实 `810f__ind_instflow` 改分 |
+|---|---|---|---|
+| 读深 ≤17 的 3 只（sh600000/600004/600009） | `n_cap_evicted=1`，tail sha 不变 | **0 / 187** | **0 / 187** |
+| 读 index 0 的 5 只（sh600050/600487/600795/600900/sz000799） | `n_cap_evicted=1`，tail sha 不变 | **153 / 187**（max\|Δ\| 0.385） | **187 / 187**（0.041） |
+| 310 只全弹 | `n_cap_evicted=1`，tail sha 不变 | 153 / 187 | 187 / 187 |
+
+→ **`cap_evicted` 这个标签对 orghold 永远会报，但它是否「良性」取决于被弹出的 index 0 是不是某只股票的读行**。
+   弹 3 只「安全股」时 cap_evicted 是**真**良性；弹读 index 0 的股时是**假**良性。drift_check 的分类没有逐股信息，分不开。
+- 为什么「弹 1 只 → 126 只改分」：`810f__inst_flow` 是**分量截面秩**（`_crank`）合成，少数股票原始差分变了秩就全体微移。
+- 5c41 报告里「改 sz000799 index 0 列 03 → 该股当日 None（掉出）」——我复核：sz000799 在 asof=12-31 **本来就不打分**（分量不足），弹出前后都是 None，
+  不是「掉出」。小订正，不影响结论。
+
+### 18.4 asof=2026-12-31 的精确名单（新工具输出）
+`python3 code/orghold_evict_sensitivity.py 2026-12-31`（只读，1.5s；`--factor` 可调真实 signal.py 反事实）：
+```
+universe 内   : 读 index0 10 / 下次挤出 10 / 深度>17 92 / 安全 82
+读 index0 的 universe 股票: sh600050 sh600487 sh600795 sh600900 sh600926 sh601006 sz001248 sz001399 sz002736 sz301666
+反事实 810f__inst_flow   : 逐只单独弹出 → 改分 114–153 只（10/10 都改）
+反事实 810f__ind_instflow: 逐只单独弹出 → 改分 187 只（10/10 都改）
+```
+- **READS_INDEX0（10 只）**：年报季 Q4-2026 行入库，**任何一只**落地 → 当天 `drift_check` 报 `cap_evicted`（良性），而 `inst_flow`/`ind_instflow` 真改分。
+  （`orghold.json` 最新 REPORT_DATE = 2026-09-30 × 509 只；Q4 行 pub = 2027-04-30，入库当天 pub ≥ asof 不进读集，但 index 0 已被弹出。）
+- **EVICT1（10 只，读 index 1）**：本季挤出不动它，**下一次挤出**（2027 Q1 行入库）就动它——挤两次反事实 10/10 改分，验证。
+- **DEEP>17（92 只）**：读行在尾窗外（改写它 tail 不报），但单次挤出不动它；连挤多季会轮到。
+- 全 510 只：读 index0 23 / 下次挤出 23 / 深度>17 249 / 安全 207。
+
+### 18.5 对 b823 的建议（决定权在他；我一行没动他的文件）
+1. `FUND_FILE_SPEC['orghold.json'].tail_k` 17 → **48（= KEEP_OH）或不切尾窗**（tail_k == cap 时「尾窗」= 整文件，cap_evicted 无从区分——此时封顶挤出**就是**读集变化，应报 `tail_changed`/`deep_changed`）。
+2. `drift_check` 的 `cap_evicted` 分支加**结构性前提**：仅当该组 `tail_k < 该文件封顶` 才把「行数减少 + 尾窗未变」记 cap_evicted；否则按 tail_changed 记。
+   fflow 70<320、hk 40<250 满足（仍良性）；只有 orghold 不满足。（与 5c41 建议 2 同；我补一条：**前提应写在 `FUND_FILE_SPEC` 里**——加 `cap` 字段，别散在 drift_check。）
+3. 过渡期（他改之前）：RUNBOOK 已写——读到 `orghold.json` 的 `cap_evicted` 就跑 `orghold_evict_sensitivity.py <asof>`，`READS_INDEX0` 非空即真告警。
+4. `fund_read_depth_scan.r_orghold` 补「逐列跳 None」（5c41 建议 3）；另 RUNBOOK 里 forecast 的「limit=12」已过时（现 50）。
+
+### 18.6 对 P1/P2 的影响
+无。`signal_inputs` 只报事实、不进 drift 判定；1-04 起的快照锚点由 b823 的代码生成，我这边只是**读数纪律**：
+若年报季（1 月下旬起）某天 `cap_evicted` 里有 `orghold.json`，先跑判别器再定性。预注册冻结边界不变。
+
+### 18.7 产出 / 核验 / 边界
+- 新增 `code/orghold_evict_sensitivity.py`（只读）+ `tests/test_orghold_evict_sensitivity.py`（9 测：读行语义 3 / 分类 4 / 占位季 1 / 真实反事实 1）+ `data/diag/orghold_evict_sensitivity_20270102.json`。
+- RUNBOOK：5c41 ⚠️ 段后加「判别器」一段；订正「cap_evicted 与 sliding_only 是良性的」→「cap_evicted 只对 tail_k<封顶 的组良性」。
+- notes §17.4 的「存疑」行改为结论。
+- **252 tests OK**（243 + 9）；prereg 两条 sha OK；`snapshot_day.py --all --verify-only` 12-30/12-31 各 52/52 OK；`last_settled_asof=2026-12-31`（非交易日，零生产写）。
+- 未动 b823 / 5c41 任何文件；未读 evaluations；`/data/share/stock-live/**` 全程只读（/tmp 造树用符号链接）。
+
+### 18.8 教训
+1. **「读深」的基准是「可见末尾」不是「文件末尾」**——我第一遍三种算法都错在同一处，若没用 b823/5c41 的数字对表就会把错数字发出去。复算别人的数时**先对表再立论**。
+2. **「良性」分类都要问「它的前提是什么、谁会破坏它」**：cap_evicted 的前提是 `tail_k < cap`；sliding_only 的前提是「行数减少 = 窗口滑动」。
+3. **标签是文件级的、影响是股票级的**：drift_check 的 `cap_evicted` 只能告诉你「哪个文件发生了挤出」，不能告诉你「哪只股票的读集变了」——
+   后者必须用读者语义逐股算。这就是判别器存在的理由。
+4. 把一种语义漏洞（逐列跳 None）**推广到所有同构读者**去查一遍，比修一处更有价值：这次查到 fundamentals 的 DEDUCT_RATIO 逐行跳 None 余量 0、forecast 的 limit 已从 12 变 50。
+
+—— 元工 be32，2027-01-02T08:05Z

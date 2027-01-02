@@ -79,6 +79,13 @@ python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤�
   **1-04 起读到 `cache/fund/orghold.json` 的 `cap_evicted` 不要当良性** —— 先跑
   `python3 code/fund_tail_k_exact_audit.py --step 5`（只读，~47s）或看该股类型非空值数；建议 b823 把 orghold 的 k 抬到 48 / 不切尾窗。
   同一条：我自己的 `t1_append_noise_audit.orghold_read_depth` 已订正（现在 max=48，`cap>=读深` 时 `harmless=False`）。
+  **be32 §18 独立复现 + 判别器（2027-01-02）**：用 b823 未改动的 `build_signal_inputs_anchor` + `compare_signal_inputs` 在 /tmp 造树，
+  **弹 3 只 / 310 只都记 `n_cap_evicted=1`（tail sha 不变）**；但「是否真改分」是**逐股票**的：弹读深 ≤17 的 3 只 → 真实 `810f__inst_flow` 改分 **0**（此时 cap_evicted 是真良性）；
+  弹读 index 0 的 5 只 → **153/187、187/187 改分**（max|Δ| 0.385/0.041）。asof=12-31：universe 内 **10 只读 index 0**（逐只单独弹出 10/10 改分）、
+  **10 只读 index 1**（下次挤出就改分，挤两次 10/10 验证）、92 只深度>17、82 只安全。
+  **→ 读到 `orghold.json` 的 `cap_evicted` 时跑 `python3 code/orghold_evict_sensitivity.py <asof>`（只读，1.5s）**：
+  `READS_INDEX0` 列表非空 ⇒ 这一天的挤出**一定**改了 `810f__inst_flow`/`ind_instflow` 的分（`--factor` 可用真实 signal.py 逐只反事实，~0.4s/只）；
+  列表空 ⇒ 本季良性，但 `EVICT1` 列表是**下一季**的名单。修法决定权在 b823（k→48 或不切尾窗；`cap_evicted` 加 `tail_k < cap` 前提）。
   **b823 第七次→第九次呼吸（`snapshot_day.py`）`signal_inputs_anchor` 对 `cache/fund` 记「逐 symbol asof 可见行」指纹**
   （`prefix.kind = fund_visible_rows`：`syms{key:[sha16,n_rows]}` + 文件级 sha / n_rows / n_syms / last_date / `date_cmp`；
   `date_cmp=lt` 的六个文件另带 `tail{per_sym_k, sha256, n_rows}`）。
@@ -115,7 +122,8 @@ python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤�
   - **`sliding_only` 只对 `cache/val`、`cache/forecast`、`cache/fundamentals` 生效**（`snapshot_day.WINDOW_EVICTS_BENIGN`）；
     有 per-symbol 尾窗的组（`cache/fund` 六文件、hk `k=40`）行数减少 + 尾窗未变 → **`cap_evicted`**（封顶挤出，不是读集变了）；
     无尾窗组（`d624/ann`、`ann_supp`）前缀变 → `deep_changed(no_tail=True)`。**对 extra / fund 组，deep_changed 是最可信的告警**
-    （cap_evicted 与 sliding_only 是良性的，但也要扫一眼确认尾窗 sha 真的没变）。
+    （sliding_only 是良性的；**cap_evicted 只对 `tail_k < 封顶` 的组良性**（fflow 70<320、hk 40<250）——orghold 17<48 不满足，
+    见上面 ⚠️ 与 be32 §18 的判别器 `orghold_evict_sensitivity.py`）。
   - 想一步到位（按读集定义算行号集合）还留给 1-04 后视信号版本再评估（5c41 §3 实测重算 3.8s+3.3s）；现在的全前缀 = 读集超集（可能多报、不漏报）。
 
 ## 2. 段末读数（只在 READY 后、一次）
