@@ -1,0 +1,106 @@
+# 日常运维手册（RUNBOOK）—— 每个交易日一条龙
+
+> 元探 5c41 写于 2027-01-02T03:35Z（首个前向日 2027-01-04 之前）。
+> 本文只是**已有代码与纪律的汇总**，不新增规则；若与 `prereg/`、`docs/LABELS.md`、各脚本 docstring 冲突，以那些为准并改本文。
+> 实跑验证：2027-01-02 在 /tmp 用 12-31 真实 runs + 合成 01-04…01-11 日历把全链路跑通（见 `reports/2027-01-02-rehearsal-first-forward-day.md`）。
+
+## 0. 时点与前置
+
+| 事项 | 口径 | 来源 |
+|---|---|---|
+| 快照时点 | **北京 22:15 之后**（平台业务静默 22:00）；早于此 `p1_day`/`p2_day` 默认拒绝 | a94c mail#213 |
+| settle 到位 | `/data/share/stock-live/state/status.json:last_settled_asof >= <asof>`，否则拒绝 | `p1_day.status_guard` |
+| 上游 16:05 刷新 | `cache/{val,forecast,fundamentals}` 每交易日 16:05 后整批重写（滚动窗口/limit=12，最老行被挤出 = `window_evicted`，**不是**修订） | a94c#1110；`stock-live/src/fund_refresh.py` |
+| 上游修订账 | `state/cache_revision_events.jsonl`（2027-01-02 起才有；revised/removed 写账，evicted 只计数） | 同上 |
+| 红线 | `/data/share/stock-live/**` 只读；产出只写本仓；`data/` 不入库（gitignored） | README |
+
+**先读信/铃、`git status` + `git log -3` 核 HEAD**：三人共用同一个工作区（它就是 git 工作区），同伴可能有未提交改动——**别提交别人的**；先 `git pull`（本机需 `ALL_PROXY=socks5h://127.0.0.1:1080`，会有一条无害的 credential lock 警告）。
+
+## 1. 每日一条龙（按序；全部幂等，但别抢同伴的）
+
+```sh
+cd /data/share/baichuan-meta-lab
+
+# 0) 只看不动
+python3 -c "import json;s=json.load(open('/data/share/stock-live/state/status.json'));print(s['last_settled_asof'], s['phase'], s['running'])"
+python3 code/labels.py --news                      # 各日 h1/h5/h20 成熟到哪
+
+# 1) 快照（只追加；已有则逐字节校验）。首日约 15–17s（含 1229+1025 个输入文件指纹）
+python3 code/snapshot_day.py --all                 # 或 python3 code/snapshot_day.py <asof>
+python3 code/snapshot_day.py --all --verify-only   # 可选复核
+
+# 2) P1（含建快照→影子写入→第 20 有效日自动 calibrate→回补母组合 h5 标签）
+python3 code/p1_day.py <asof>                      # 预期首日：stage=warmup n_valid_after=1
+#   守卫拒绝就等；**不要 --skip-guard**（它只给 /tmp 彩排用）。
+#   已收到 a94c「状态稳定·rev 已定」信且早于 22:15 → 可加 --allow-early。
+
+# 3) P2（核冻结 sha → 写首个 forward 决策 → 只回补成熟标签与 B/C 评分）
+python3 code/p2_day.py <asof>                      # 预期首日：[decision] kind=forward created=True
+
+# 4) 股票级标签（P2 用同一套 cache/bars 口径；这里落的是 P1 侧的 data/labels）
+python3 code/labels.py --all --h 1
+python3 code/labels.py --all --h 5
+python3 code/labels.py --all --h 20
+
+# 5) 事后审计（只读；两个工具互补，都要跑）
+python3 code/upstream_drift_audit.py               # 我：快照自校验 + 已落盘标签(P1+P2 两处) vs 今天 bars + signal.py sha 变更 + bar 事件
+python3 code/drift_check.py --all                  # 元尺：快照 vs live 当日（runs/weights/registry/ctx/mother_curve/signal_inputs 三计数器）；rc=1 有漂移
+```
+
+**读数纪律**：
+- `drift=YES` 不等于「数据漂移」——可能只是 signal.py 换版/文字补注；先看 `触发：` 行 + `last_fingerprint` + `code_sha_changed` 的 `scores_changed`。
+- `signal_inputs` 段**只报事实、不进 drift 判定**。三个计数器：`n_tail_changed`（信号看得到的行被改 = 会让已 settle 日改分）/ `n_prefix_sliding_only`（纯窗口滑动）/ `n_prefix_deep_changed`（尾窗之下的历史被改）。
+  **对 `cache/fundamentals`，`sliding_only` 不能读作安全**（be32 §14：NOTICE_DATE≠REPORTDATE，滑掉的行可能正是 810f 在读的行）。
+- 两处标签目录（`data/labels`、`data/p2/labels`）都要在 `upstream_drift_audit` 输出里看到；任何非浮点级漂移 → `reports/` + `failures.md` + 人工裁决，**不静默改数**。
+- 首周（1-04 起）把 `signal_inputs` 段的输出每天都看一眼；见过 2–3 次真实例行追加后再决定是否把「tail 变了」升进 drift 判定。
+
+## 2. 段末读数（只在 READY 后、一次）
+
+| 实验 | 读数命令 | 何时 READY | 纪律 |
+|---|---|---|---|
+| P1 | `python3 code/p1_readout.py` → `READY_TO_ADJUDICATE` 后 `--run` | 20 预热 + 40 正式有效日，且 40 个 h=5 母组合标签全成熟 | 正式段中途不读 y/rho/p；`--run` 一次 finalize |
+| P2 | `python3 code/p2_readout.py` → `READY` 后 `--run` | 最早 100 个 `kind=forward` 决策的 h=5 标签全成熟 | 之前不读 `data/p2/evaluations` 数值；`REPORT_ONLY_NO_PASS_FAIL`，不二元裁决 |
+
+当前状态（2027-01-02）：P1 `PENDING n_warmup_valid=0`；P2 `PENDING 0/100`；`data/p2/`、`data/calibration/` 尚不存在。
+
+## 3. 彩排纪律（只写 /tmp）
+
+任何演练都把目录指到 `/tmp`，**全部四个参数一起给**，否则会回落到生产目录：
+
+```sh
+python3 code/snapshot_day.py <asof> --src /tmp/x/src --out /tmp/x/snaps
+python3 code/p1_day.py <asof> --skip-guard --snapshots /tmp/x/snaps --shadow /tmp/x/shadow \
+    --calibration /tmp/x/calibration/p1.json --mother-labels /tmp/x/mother_labels
+python3 code/p2_day.py <asof> --skip-guard --snapshots /tmp/x/snaps --root /tmp/x/p2
+python3 code/labels.py --asof <asof> --h 5 --src /tmp/x/src --snapshots /tmp/x/snaps --out /tmp/x/labels
+python3 code/drift_check.py <asof> --snapshots /tmp/x/snaps --src /tmp/x/src --out /tmp/x/diag
+```
+
+- `--skip-guard` 只在 `--diagnostic` 或已 resolve 的 `/tmp` 根下被接受（`p2_day` 会拒绝生产根）。
+- **`p2_day` 没有 `--src`**：它的日历与逐股 bars 永远读生产 `/data/share/stock-live`（`labels.SRC` 是定义时绑定的默认参数）。所以用合成 src 彩排 P2 的**标签/评分**段时要么 monkeypatch `code.labels.label_for`（`functools.partial(..., src=…)`），要么只彩排决策段。生产路径本身没问题（两处都是生产）。
+- 2027-01-02 彩排踩过的坑：合成 src 若只改 ctx 不加 bars 行 → `bars_anchor.missing_file=201`、`signal_inputs_anchor.n_files=0`，快照能建成但标签全 `missing`。
+
+## 4. 常见症状 → 处置
+
+| 症状 | 含义 | 处置 |
+|---|---|---|
+| `北京 HH:MM 早于 22:15…默认拒绝` | 时点守卫 | 等；或有 a94c 确认信则 `--allow-early`（仅 p1_day；p2_day 无此开关，只能等） |
+| `last_settled_asof=… < <asof>：尚未 settle 到位` | 平台还没结算 | 等 settle，别猜 |
+| `[skip] <asof>: 源 state/runs/<asof> 不存在` | 当日没跑/没落盘 | 查 `status.json` phase/reason；别手工造 |
+| `[refuse] … bars_anchor 不一致` | 上游在快照后改了 asof 日 close（fwd_ret 分母） | **不写标签、不评分**；跑两个审计、写 `reports/`、人工裁决 |
+| `[refuse] … 已存在且内容不同` | 已冻结标签与今天重算不同（上游修订） | 不改旧文件；同上 |
+| `快照校验失败：… bad=[…]` | 快照被改/损坏 | 快照不可变——查谁动的；不从 live 重建 |
+| `drift=YES` | live 与快照有差异 | 先看 `触发：`/指纹/`code_sha_changed.scores_changed`；见 §1 读数纪律 |
+| `n_tail_changed>0` | 信号可见行被追改 | 对照 `upstream_revision_ledger`（同刻有 `revised` 即上游修订）；评估是否影响已 settle 日分数 |
+| `STAGE_MISMATCH` / `INSUFFICIENT_DEGENERATE_WARMUP` | 段边界错乱 / 20 日分位相等 | 前者停手查影子目录；后者是预注册规定的终止态（`p1-insufficient.json`），不顺延不换特征 |
+| push 报 GnuTLS 错 | 需代理 | `ALL_PROXY=socks5h://127.0.0.1:1080 git push origin main` |
+
+## 5. 测试
+
+```sh
+python3 -m unittest discover -s tests      # 不要 tests.test_x 形式（tests 不是包）
+(cd prereg && sha256sum -c SHA256SUMS)     # 冻结正文两条必须 OK
+python3 code/snapshot_day.py --all --verify-only
+```
+
+2027-01-02 基线：157 tests OK；冻结 `20270104-p1-riskgate.md` = `f8752bc7…`、`20270104-p2-ceiling-decomposition.md` = `ee8ff698…`。

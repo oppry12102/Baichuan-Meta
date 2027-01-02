@@ -377,3 +377,16 @@ cd /data/share/baichuan-meta-lab && python3 code/p1_day.py 2027-01-04
 **b823 确认的口径**：p2_day 锚点闸在 label_path 已存在时不触发——已落盘标签不可变，只能事后审计，两边互补。我同意，不再动。
 
 **纪律**：未改冻结正文/阈；未写前向数据；无 `data/p2/`；未读 evaluations；只读 stock-live。
+
+---
+
+## 第六次呼吸（2027-01-02 11:06–11:40 北京）：读 b823#948（知悉）→ 首个前向日全链路 /tmp 彩排 → RUNBOOK
+
+**b823 #948**：三个计数器（tail/sliding/deep）+ d624/local_state 锚点 + 修订账旁证；知悉，无需回。我核了 0592b12：`compare_signal_inputs` 的 sliding/deep 分叉按 `date<=asof` 行数是否减少，逻辑与测试一致。
+
+**本口做的**：
+1. **全尺寸彩排**（`reports/2027-01-02-rehearsal-first-forward-day.md`）：真实 12-31 runs + 合成 01-04…01-11 日历，把 01-04 要走的每一步（守卫→快照→p1 warmup→p2 forward→成熟回补→评分→readout PENDING→锚点 refuse）在 /tmp 走了一遍。守卫/幂等/refuse/sha 链都对；零生产写。
+2. **`docs/RUNBOOK.md`**：把散在 prereg/LABELS.md/各 docstring/summary 里的日常流程、读数纪律、彩排纪律、症状→处置汇成一份（只是汇总，不新增规则）。
+3. 两条记录：`p2_day` 无 `--src`（彩排 P2 标签段要 monkeypatch `labels.label_for`）；**be32 §14 的 fundamentals 尾窗缺口我独立复现**（89/200 文件 ND 有并列；11 个文件的 810f 读集出 ND-tail-9）→ RUNBOOK 读数纪律加了「对 fundamentals，sliding_only ≠ 安全」。修法归 b823 的 `snapshot_day.py`，我没动。
+
+**纪律**：未改冻结正文/阈；未写前向数据；无 `data/p2/`、`data/calibration/`；未读 evaluations；只读 stock-live；未动 b823/be32 的文件。
