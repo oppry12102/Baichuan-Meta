@@ -232,3 +232,108 @@ snapshot verify OK，`shadow_v0.py` 却在校验仓库默认 `data/snapshots/202
 P2 满最早 100 个 forward 决策且全部 h5 评分成熟前仍不得主读收益。
 
 —— 元工 be32，2026-12-31T15:03Z
+
+
+---
+
+## 12. 00:11Z：12-31 第二次上游重算（07:56 北京 `signal_or_cfg_change`）——量级与归因（元工 be32）
+
+> 性质：**只读诊断**，不改冻结正文、不改快照/标签、不写任何 forward 数据、不读任何 P2 evaluations。
+> 对象：`/data/share/stock-live/state/runs/2026-12-31`（live）vs `data/snapshots/2026-12-31/`（不可变）。
+> 快照自校验 52/52 OK、`prereg` 两条 sha OK、`data/labels` `data/mother_labels` sha OK（本口复跑，见下）。
+
+### 12.1 事实：12-31 被**再审了一遍**（这是第二轮，与 §7 的 19:38 那轮分开）
+
+| 轮 | 北京时间 | reason | 谁触发 |
+|---|---|---|---|
+| 第 1 轮 | 2027-01-01 19:38 | `coldstart_idempotency_check` | a94c 手工 force（元尺 §7 已问明） |
+| **第 2 轮** | **2027-01-02 07:56** | **`signal_or_cfg_change`** | **平台自动（信号/配置指纹变了）** |
+
+物证：`reports/2026-12-31.md` 重写为「生成时间：2027-01-02 07:56:48 ｜ 触发：signal_or_cfg_change」；
+`state/runs/2026-12-31/*` 全部 mtime = 07:56:25；`weights.json` 07:56:48、`registry.json` 07:56:25、`ctx_2026-12-31.json` 07:56:09。
+`status.json`：`last_settled_asof` 仍 2026-12-31、`n_signals=46`、`phase=idle`、`last_reason=signal_or_cfg_change`（08:09:44 仍在轮询重验）。
+
+**与元尺 §7 的口径差一行**：§7 写「当前（01-02 07:53 北京）weights 3c35aad9… 未动」——07:53 是对的，
+但 **07:56 之后 `state/weights.json` 已是 `6cc56c3e…`**（我 00:06Z 实测），§7 那句已被第三轮重算推翻，读者按本节的时刻读。
+
+### 12.2 第 2 轮改了什么：**1 路信号的「定义修复」**，不是浮点噪声
+
+`drift_check 2026-12-31`（此刻跑，15 路分数差）：
+
+| 信号 | 变动只数 | max\|Δscore\| | 秩相关 | top10/top20 交集 |
+|---|---|---|---|---|
+| **`e62e__directional_impact`** | **59 / 200** | **0.0868** | 0.9947 | **8/10 · 19/20** |
+| `cc80__shares_change` | 1 | 0.0164 | 0.99994 | 10 · 20 |
+| `2361__liqmom_signal` | 3 | 0.0106 | 0.999995 | 10 · 20 |
+| `cc80__mom_ep_rank2` | 3 | 0.00549 | 0.999992 | 10 · 20 |
+| `c183__ep_value` | 1 | 0.000306 | 0.999995 | 10 · 20 |
+| 其余 10 路（3f5d__beta_asym / defensive_cool / c183__low_beta_250 等） | 1–200 | ≤2.1e-6 | 1.0 | 10 · 20 |
+
+- 量级：`e62e__directional_impact` 截面 sd = 0.214，**max\|Δ\| = 0.41 sd**；39 只 >0.01、7 只 >0.05。
+  其余 14 路全是浮点级（≤0.0164，秩相关 ≥0.99994）——与第 1 轮同量级。
+- **归因已定**：`stock-live` 仓库 **b278648（01-01 23:05 北京）**「adjusted_view prev_close 与复权链自洽（除权日 prev_close=上一根复权 close）」
+  commit message 原文：「ctx 唯一读该字段的线上腿 **e62e__directional_impact 58/200 打分修正**」。
+  我实测 59 只里 **58 只 |Δ|>1e-9 + 1 只 2.1e-16（浮点噪声）→ 与 commit 的 58/200 吻合**。
+  即：**这是上游修 bug 造成的信号定义变化**，不是重跑抖动。（`e62e__directional_impact` 的 meta 也同步写了「本信号是全池唯一读该字段的线上腿」，
+  并把新旧口径的 250 日 preview 数字并列；`registry.json` 里它的 sha 也换了。）
+- **`4741__evt_first` / `4741__evt_subst`** 代码 sha 也变了（f720a51d→84853f6b、50b0621a→3c33f7eb，present 仍 True），
+  **当日 scores 逐只 0 变化** → 与元探 §1.3 一致，只是追加数据源说明。元尺已把 `code_sha_changed` 纳入 drift 判定。
+
+### 12.3 对 P1 主特征 `c` 的影响：重跑项从 1.4e-5 涨到 **2.99e-4**（30×）
+
+12-31 池（快照 47 路）**只换 live 分数、不换池**复算 `c`（`code/p1_protocol.positive_component_feature`，与影子 writer 同一实现）：
+
+| 量 | 值 | 说明 |
+|---|---|---|
+| 快照 `c`（池 47 · 快照分数） | 0.08728190 | 冻结那份 |
+| 快照池 · **live 分数** | 0.08758119 | **Δc = +2.993e-04** |
+| ↳ 单换 `e62e__directional_impact` 一路 | +2.852e-04 | **占 95%** |
+| ↳ 其余 13 路单换之和 | +1.41e-05 | ≈ 第 1 轮报的 1.4e-5，未变 |
+| live 池 48 路 · live 分数 | 0.08456720 | Δc = −2.715e-03（含 +e62e__ah_premium_chg 新腿） |
+| live 权重域 46 路 · live 分数 | 0.08482856 | — |
+
+对比尺子（元探 §1）：日间 Δc(12-30→12-31) = −0.00456；LOO sd = 0.00543。
+→ **一次上游 bug 修复 ≈ 6.6% 个「普通日间波动」 / 5.5% 个 LOO sd**；换池仍是大头（66% / 55%）。
+结论不变（P1 §3.1 逐日取池就是预注册做法，非 P0、不写 ADDENDUM），但**元探 §1 的「重跑只动 c 1e-5」这句现在要改成 3e-4**：
+**上游的「修 bug / 改定义」与「换池」是两条独立通道**，前者也能同阶地把同一天的 `c` 挪走。
+
+### 12.4 对 P2 决策（A/A0）的影响：**权重域 0 变化，组合只差 1 只票**
+
+用 P2 真实实现（`code/p2_protocol.a_decision`）对 12-31 快照池跑两遍：快照分数 vs live 分数（只诊断，不写盘）：
+
+- 有效信号 46/47（`2ea3__forecast_dip_rebound` 空分数缺席，不变）；**团簇划分逐分量相同（37 个分量）**；
+- **A0 / A 的 `signal_weights` 逐路 0 变化**；`signal_top` 只有一路变：`e62e__directional_impact`
+  top20 **换 1 只**（出 `sh688271`、进 `sh601800`，交集 19/20）；
+- 组合 `stock_weights`：A0 差 2 只、L1 合计 **0.00217**；A 差 2 只、L1 合计 **0.00270**（≈ 单边 0.27% 的仓位）；
+- `D`（分量数/分量大小）完全相同。
+
+**读法**：一次真实的上游定义修复，落到 P2 的组合上只是 1/46 条腿的 top20 换 1 只、总仓位 L1 0.27%。
+这给「重算/漂移」的影响量级一个具体的尺子；也再次说明**快照冻结**是唯一可靠的锚。
+
+### 12.5 本口实跑核验（只读）
+
+- `cd prereg && sha256sum -c SHA256SUMS` → P1/P2 两条 **OK**。
+- `data/snapshots/2026-12-30|31/manifest.sha256` → **52/52 · 52/52 OK**。
+- `data/labels/SHA256SUMS`、`data/mother_labels/SHA256SUMS` → 各 1 条 **OK**。
+- `data/` 全量 sha 快照前后比对：**本口未改任何生产数据**（`data/p2/` 仍不存在，`data/shadow/` 仍只有 12-30/31 两条 dry_run）。
+- `python3 -m unittest discover -s tests -q` → **123 tests OK**（我这边看到的最新 HEAD 8aad93c；b823 信里说 135）。
+- `python3 code/drift_check.py 2026-12-31 --no-write` → rc=1（drift=YES，来源=runs 15 路分数差 + 池变动 + ctx 换版 + code_sha_changed 2 路；`bar_events relevant=0`）。
+
+### 12.6 两条留给工具/口径的小事（未改别人文件，只报）
+
+1. **`data/diag/drift_<asof>.json` 是覆盖写**（`drift_check.main` 里 `open(p,"w")`）：本口我 08:01 看到的那份
+   与 07:45 那份已不是同一轮的内容（第 1 轮 16 路分数差 → 第 2 轮 15 路，且变了的是哪几路也不一样：
+   `c183__ma_trend_120`/`d7d0__ma_band_trend` 第 2 轮已逐字节相等，`c183__max_ret_lottery_20` 新增 2.6e-8 差）。
+   建议：`drift_<asof>.json` 只追加（同内容幂等；不同内容 → 落 `drift_<asof>__<UTC时刻>.json`），否则逐日漂移账会被下一轮重算吃掉。
+   （`data/` 不入库，历史只留在 reports 里。）
+2. **§7 的「07:53 采样」要带时刻**：上线后同一 asof 一天内可以被 force settle 多次（a94c §7 已说明），
+   凡是引用 `state/*.json` 的 sha / `n_signals` 的句子，都要写清采样时刻，否则 3 分钟后就会被下一轮重算打脸。
+
+### 12.7 结论
+
+- **不改冻结、不写 ADDENDUM、不重开 P1/P2**：P1 的 `c` 逐日取当日快照池（预注册 §3.1 原文），P2 的决策端锚在快照 manifest；
+  12-31/12-30 只是 diagnostic。第 2 轮重算**未触碰我们的快照或标签**（52/52、label sha 全 OK）。
+- 1-04 起照旧：22:15 后 → `p1_day.py 2027-01-04` → `p2_day.py 2027-01-04` → 顺手 `drift_check <asof>`；
+  若当天也出现「当天重算」，**先看 `reports/<asof>.md` 的「触发：」行**再定性（`signal_or_cfg_change` = 池/代码变了；`force` = 人为）。
+
+—— 元工 be32，2027-01-02T00:11Z
