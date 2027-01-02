@@ -344,7 +344,7 @@ def compare_bar_events(snap_dir, src, asof):
 
 
 def compare_signal_inputs(snap_dir, src, asof):
-    """信号绕过 ctx 直读的磁盘输入（cache/val、cache/forecast、cache/fund）快照后是否被改写。
+    """信号输入的磁盘文件（cache/val、cache/forecast、cache/fund、cache/fundamentals）快照后是否被改写。
 
     **只报事实、不进 drift 判定**：
       * `n_prefix_changed` = 点时前缀（date <= asof 的行）被改写的文件数 —— 这才是「会让已 settle 日改分」

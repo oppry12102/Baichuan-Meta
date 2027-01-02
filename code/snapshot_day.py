@@ -21,7 +21,8 @@
   meta.json              源路径/mtime/sha、asof、信号清单、universe、ctx 摘要（sha256，不拷 14MB 本体）
   bars_anchor.json       universe+bench 在 asof 日的 close 原样值 + 各 bars 文件 sha256（标签端锚点，
                          2027-01-02 加：labels.py 落盘前比对；旧快照无此文件时 labels.py 不比对、只记 absent）
-  signal_inputs_anchor.json  cache/{val,forecast,fund} 整文件 sha256+size+mtime_ns +（val/forecast）点时前缀
+  signal_inputs_anchor.json  cache/{val,forecast,fund,fundamentals} 整文件 sha256+size+mtime_ns
+                         +（val/forecast/fundamentals）点时前缀
                          sha256（只哈希 date<=asof 的行；信号绕过 ctx 直读的磁盘输入，2027-01-02 加：
                          只作物证、不改任何判据、不进 drift 判定；旧快照无此文件 → drift_check 记 absent）
   manifest.sha256        sha256sum 格式清单（覆盖上面全部文件，除 manifest 自身）
@@ -96,11 +97,12 @@ def build_bars_anchor(src, asof, universe):
             "missing_day": missing_day, "missing_file": missing_file}
 
 
-SIGNAL_INPUT_DIRS = ("cache/val", "cache/forecast", "cache/fund")
+SIGNAL_INPUT_DIRS = ("cache/val", "cache/forecast", "cache/fund", "cache/fundamentals")
 SIGNAL_INPUTS_NOT_COVERED = ["d624 公告库（4741 两路）", "signals/*/local_state", "信号联网取数（如 e62e__ah_premium_chg 的 H 股）"]
 # 只对行结构明确的两类目录做「点时前缀」指纹：只哈希 date <= asof 的行 = 信号在 asof 日可能读到的全部历史。
 # cache/fund 是异构 dict（按 symbol 嵌套、日期字段不统一），只记整文件 sha。
-PREFIX_SPEC = {"cache/val": "date", "cache/forecast": "NOTICE_DATE"}
+PREFIX_SPEC = {"cache/val": "date", "cache/forecast": "NOTICE_DATE",
+                "cache/fundamentals": "NOTICE_DATE"}
 
 
 def sha256_file_str(text, encoding="utf-8"):
@@ -141,7 +143,9 @@ def build_signal_inputs_anchor(src, asof):
     cache/fund、d624、local_state…）。这些文件不在快照里，上游追溯修订它们不会改 registry / signal.py sha /
     meta 行为字段，却会在下一次重算里改分——实测 sh688072 的 12-30 total_shares 被改写
     （292,173,270→296,942,120），4 路读 cache/val 的信号在 3 只股票上改分，Δc=+1.416e-05。
-    这里只覆盖 cache/{val,forecast,fund}；未覆盖项如实列出，缺目录记 available=False，不猜不补。
+    覆盖 cache/{val,forecast,fund,fundamentals}：val/forecast/fundamentals 另记点时前缀
+    （fundamentals 的 NOTICE_DATE<asof 过滤就是 ctx["fundamentals"] 的口径）；fund 异构只记整文件。
+    未覆盖项如实列出，缺目录记 available=False，不猜不补。
     """
     out = {"asof": asof, "created_at_utc": utcnow(), "covered": list(SIGNAL_INPUT_DIRS),
            "prefix_spec": {k: f"rows with {v}<=asof" for k, v in PREFIX_SPEC.items()},

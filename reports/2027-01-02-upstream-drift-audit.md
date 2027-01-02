@@ -176,8 +176,9 @@ ctx 也换了版本。**快照本身完好（`sha256sum -c` 52/52 OK），所以
 第 3 轮核验（01:47Z 采样）：`drift_check` 的 15 路 changed 列表与第 2 轮**逐路逐指标相同**；`perf.json`/`mother_curve.json`/`ctx` sha 与第 2 轮相同；
 `weights.json` 21104 字节 vs 第 2 轮 21093 字节——把 live 里的 `mother_submit` 字符串 `"unchanged_target:reconciled"` 换回 `"tgt-98a44c080d79"` 后
 sha 恰为 `6cc56c3e5cfa3f04…`（第 2 轮）→ **第 3 轮对 weights 的全部改动就是这一个字符串**；`history[12-31]` 46 路权重与第 2 轮逐路相同
-（`history[12-30]` 与快照逐路相同，12-30 的 runs mtime 仍是 12-31 16:37，从未被重算）。母账本（只读 sqlite）第 3 轮**零新事件**
-（07:56:48 的 `TARGET_ACCEPTED`/`CONFIG` 属第 2 轮；之后只有 08:41:42、09:13:22 两条 `BOOT`）。
+（`history[12-30]` 与快照逐路相同，12-30 的 runs mtime 仍是 12-31 16:37，从未被重算）。母账本（只读 sqlite，**09:47 北京采样**）第 3 轮**零新事件**
+（07:56:48 的 `TARGET_ACCEPTED`/`CONFIG` 属第 2 轮；之后只有 08:41:42、09:13:22 两条 `BOOT`；10:16:48 服务又重启一次，
+fp 仍 `f00bb0dd…`、`last_skip_reason="asof 与信号指纹均未变化"`，**没有第 4 轮**）。
 → 第 3 轮是**纯幂等重跑**；09:10:27 core.py 又改过一次（注释/归一）、09:13:21 重启后 `last_skip_reason="asof 与信号指纹均未变化"`，
 说明新指纹对「只改注释」已经稳定。
 
@@ -206,7 +207,8 @@ sha 恰为 `6cc56c3e5cfa3f04…`（第 2 轮）→ **第 3 轮对 weights 的全
 
 **反事实复算（把归因钉死；全部只读、ctx 深拷贝）**：在 live `ctx_2026-12-31` 上**只**把 `valuation["sh688072"].pe_ttm` 换回 52.464202，
 重跑三路读 `ctx["valuation"]` 的信号 → `2361__liqmom_signal` 191/189 只与快照**逐位相同（0 不同）**、`cc80__mom_ep_rank2` 183 只 **0 不同**、
-`c183__ep_value` 191 只只剩 `sh688072` 差 1.09e-10（我代入值的舍入）；`cc80__shares_change` 按「12-30 行 `total_shares`=292,173,270」复算 → 196 只**全部与快照逐位相同**。
+`c183__ep_value` 191 只只剩 `sh688072` 差 1.09e-10（我代入值的舍入）；`cc80__shares_change` 按「12-30 行 `total_shares`=292,173,270」复算 → 共同 196 只**全部与快照逐位相同**
+（我第一版脚本漏了实现里的 `j<0 → None` 那道闸、多出 4 只不在快照里的票，已订正；不影响共同 196 只的结论）。
 反向核：用今天的 `cache/val` 按 `market.valuation_at` 口径（`date<asof`）复算 `c183__ep_value`/`cc80__shares_change` 的 12-31 分，与 live run **0 不同**。
 → 12-31 这 4 路的分数差**全部**由 `cache/val` 的 sh688072 12-30/12-31 两行修订解释，无残差。
 
@@ -258,10 +260,11 @@ sha 恰为 `6cc56c3e5cfa3f04…`（第 2 轮）→ **第 3 轮对 weights 的全
    **与 `cache/val` 有关的 4 路要分清**（我上一版写「3 路直读」是错的）：只有 **`cc80__shares_change` 真直读 `cache/val` 文件**；
    `2361__liqmom_signal` 的 `_pe_ttm_asof`（open val）是**死代码**（只有 def、无调用）、`c183__ep_value` 的 `VAL_DIR` **未被使用**——
    这两路与 `cc80__mom_ep_rank2` 读的是 `ctx["valuation"]`，由平台 `market.valuation_at` 从 `cache/val` 按 `date<asof` 现算。
-   快照新增该文件：`cache/{val,forecast,fund}` 每个文件的整文件 sha256+size+mtime_ns，并对 val/forecast 另记**点时前缀 sha256**
+   快照新增该文件：`cache/{val,forecast,fund,fundamentals}` 每个文件的整文件 sha256+size+mtime_ns，并对 val/forecast/fundamentals 另记**点时前缀 sha256**
+   （`cache/fundamentals` 是 `ctx["fundamentals"]` 的来源，平台按 `NOTICE_DATE<asof` 现算，与 `cache/val`→`ctx["valuation"]` 同构）
    （只哈希 `date<=asof` 的行：例行 16:05 追加新行不改前缀，**追溯改历史行才改**）；fund 异构只记整文件；未覆盖项如实列在 `not_covered`。
    `drift_check` 增 `signal_inputs` 段：**只报事实、不进 drift 判定**（`n_prefix_changed` / `n_file_changed` / 现缺 / 新增）。
-   旧快照无此文件 → `absent`。实测（/tmp 彩排，源只读）：1029 个文件、前缀 1020 个、建快照 +10.3s、drift_check 对账 +0s（整文件没变就跳过解析）。
+   旧快照无此文件 → `absent`。实测（/tmp 彩排，源只读）：1229 个文件、前缀 1220 个、建快照 +12.3s、drift_check 对账 +0s（整文件没变就跳过解析）。
 5. `snapshot_day` 的 `status_at_snapshot` 增记 `reason/last_reason/last_fingerprint/phase/pid`；`drift_check` 加 `--all`（上游会重算已 settle 日，日常顺手回看旧日）。
 6. 测试 139 → **151 tests OK**。未动 5c41 的 `upstream_drift_audit.py`/`p2_day.py`、未动冻结预注册（sha 两条 OK）、未动旧快照（52/52×2 OK）、
    未动已落盘标签（两条 sha OK）。`data/` 里本口新增/变化的只有 `data/diag/drift_*.json`。

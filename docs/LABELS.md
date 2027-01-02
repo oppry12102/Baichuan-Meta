@@ -103,7 +103,8 @@ python3 code/labels.py --all --h 20
   `cache/val`、`cache/forecast`、`cache/fund`、`d624`、`signals/*/local_state`。上游追溯修订这些文件**不会**改 registry / signal.py sha /
   meta 行为字段，却会在下一次重算里改分（实测 `cache/val/sh688072.json` 的 12-30 行 `total_shares` 292,173,270→296,942,120，
   4 路受 val 影响的信号在 3 只股票上改分，对 P1 的 `c` 贡献 +1.416e-05；纯浮点 10 路对 `c` 精确为 0）。
-  快照新带 `signal_inputs_anchor.json`：`cache/{val,forecast,fund}` 整文件 sha256+size+mtime_ns，val/forecast 另记**点时前缀 sha256**
+  快照新带 `signal_inputs_anchor.json`：`cache/{val,forecast,fund,fundamentals}` 整文件 sha256+size+mtime_ns，
+  val/forecast/fundamentals 另记**点时前缀 sha256**
   （只哈希 `date<=asof` 的行：例行 16:05 追加不改前缀，追溯改历史行才改）；未覆盖项如实列在 `not_covered`。
   `drift_check` 的 `signal_inputs` 段**只报事实、不进 drift 判定**；旧快照无此文件 → `absent`。
 - **12-30/12-31 旧快照的 `signal_inputs` 锚点缺失** → 这两天的输入修订已发生但当时无锚点，只能靠本报告 §9.2 的事后物证。

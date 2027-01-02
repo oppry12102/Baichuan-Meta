@@ -83,10 +83,12 @@ class BarsAnchorTests(unittest.TestCase):
         """信号直读的磁盘输入（cache/val 等）也要有指纹；缺的目录如实记 available=False。"""
         _w(self.src / "cache" / "val" / "sh600000.json", {"count": 1, "rows": [{"date": "2027-01-04", "pe_ttm": 10.0}]})
         _w(self.src / "cache" / "forecast" / "sh600000.json", [])  # 真实形态：顶层就是 list
+        _w(self.src / "cache" / "fundamentals" / "sh600000.json",
+           [{"REPORTDATE": "2026-09-30 00:00:00", "NOTICE_DATE": "2026-10-30 00:00:00"}])
         # cache/fund 故意不建 → available=False
         d = self._build()
         a = json.loads((d / "signal_inputs_anchor.json").read_text())
-        self.assertEqual(a["n_files"], 2)
+        self.assertEqual(a["n_files"], 3)
         self.assertTrue(a["dirs"]["cache/val"]["available"])
         self.assertFalse(a["dirs"]["cache/fund"]["available"])
         self.assertIn("sha256", a["dirs"]["cache/val"]["files"]["sh600000.json"])
@@ -95,6 +97,7 @@ class BarsAnchorTests(unittest.TestCase):
         self.assertEqual(pre["n_rows"], 1)
         self.assertEqual(pre["last_date"], "2027-01-04")
         self.assertEqual(a["dirs"]["cache/forecast"]["files"]["sh600000.json"]["prefix"]["n_rows"], 0)
+        self.assertEqual(a["dirs"]["cache/fundamentals"]["files"]["sh600000.json"]["prefix"]["n_rows"], 1)
         self.assertNotIn("prefix", a["dirs"]["cache/fund"]["files"])
         self.assertEqual(a["asof"], self.asof)
         self.assertTrue(a["not_covered"])
