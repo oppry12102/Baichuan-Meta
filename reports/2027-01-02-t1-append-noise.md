@@ -28,6 +28,19 @@ RUNBOOK §1 读数纪律刚写上「对 extra / fund 组，deep_changed 是最�
 | `cache/fund/rzrq.json` | 同上 | 日频追加 | `810f__margin_cool` | 严格 `date < asof` | **21**（`ye[-1]` 与 `ye[-21]`；实测全期恒 21） | 无 |
 | `signals/e62e__ah_premium_chg/local_state/hk_qfq_recent.json` | e62e `daily_maint.py` → `refresh_ah_snapshot.py` | 日频重写 | `e62e__ah_premium_chg` | `date <= cal[g-1]`（滞后 1 个 A 股交易日） | **36**（多 asof 扫描 249 天） | `KEEP=250`，**98/122 code 已到顶** |
 
+**hk 有两个分支，取决于 e62e 的刷新时刻**（`daily_maint.py`：`asof = now.date() if (hour,minute) >= (16,30) else now.date()-1day`
+——港股 16:00 收盘，此前不取当日 bar）：
+
+| 分支 | asof 22:15 的文件 | 次日刷新后（现行 scope） | 稳态（现行 scope） |
+|---|---|---|---|
+| **A：刷新在 16:30 之前** | 缺 asof 当日 H bar | 补上 `date==asof` → 落进 per-code 尾窗 k=40 → **`tail_changed`** | 仍 `tail_changed`（+ 封顶挤出） |
+| **B：刷新在 16:30 之后** | 已有 asof 当日 H bar | 只加 asof 之后的 bar → 两种 scope 都看不见 → `none` | `KEEP=250` 挤出最老一根（98/122 已到顶）→ **`deep_changed`** |
+
+**两个分支都会每天告警，只是类别不同。** 实测到的两次刷新 mtime（2027-01-01 18:28、2027-01-02 13:01）都落在非交易日，
+**无法判定 1-04 会走哪个分支** → `t1_append_noise_audit.py` 两个都算，值班时按实际输出对照。
+（我最初只算了分支 A 就发了信，随后核对 `daily_maint.py` 的 asof 规则发现这个假设未验证，已补全并订正。）
+关键不变：两个分支里被改动的行**都不在 e62e 的读集内**（`date <= cal[g-1]`；读深 max 36 ≪ 250）。
+
 证据（只读）：
 - `/data/share/810f/fund_cache_refresh_state.json`：`daemon.slot=08:20`、`next_run=2027-01-04T08:20:00+08:00`、`last_daily=2027-01-02 ok`。
 - `cache/fund/{fflow,rzrq}.json` 的 mtime = 2027-01-02 09:28–09:29 且**已含 2026-12-31 行** → 12-31 22:15 快照时不可能有那一行。
@@ -119,7 +132,7 @@ python3 -m unittest discover -s tests -p 'test_t1_append_noise_audit.py'   # 12 
 ```
 
 全套（排除 be32 在途未提交的 `extra_tail_bound_audit.py` + 其测试，那两个文件我未读、未改、未提交）：
-**198 tests OK** = 基线 182 + 本口 16（t1_append_noise 12 + extra_tail_margin 补 4）。
+**201 tests OK** = 基线 182 + 本口 19（t1_append_noise 15 + extra_tail_margin 补 4）。
 
 ## 7. 订正我上一口（`reports/2027-01-02-extra-tail-suggested-k-margin.md`）的两个数
 
@@ -136,4 +149,4 @@ python3 -m unittest discover -s tests -p 'test_t1_append_noise_audit.py'   # 12 
    另：`asof=2026-12-31` 时 ann_supp 只贡献 166 行新记录、读行数与 d624-only **完全相同**（12,277 = 12,277），
    即「两组尾窗不独立、合并后多 44 行读集」那个现象**只在 01-04 之后 supp 有新行时才出现**。
 
-订正后全套（排除 be32 在途未提交文件）：**198 tests OK**；冻结两条 sha OK；生产快照 verify-only 两日 52/52 OK。
+订正后全套（排除 be32 在途未提交文件）：**201 tests OK**；冻结两条 sha OK；生产快照 verify-only 两日 52/52 OK。

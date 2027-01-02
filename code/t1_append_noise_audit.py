@@ -330,36 +330,52 @@ def audit_fund(name, asof, src=SRC):
 
 
 def audit_hk(asof, src=SRC):
+    """hk 组分**两个分支**报（2027-01-02T05:58Z 补：刷新时刻决定 asof 当日 H bar 在 22:15 是否已在文件里）。
+
+    e62e `daily_maint.py` 的 asof 规则：`now.date() if (hour,minute) >= (16,30) else now.date()-1day`
+    （港股 16:00 收盘，此前不取当日 bar）。所以：
+      * **分支 A（刷新在 16:30 之前）**：asof 日 22:15 的文件**没有** asof 当日 H bar；次日刷新补上
+        → date==asof 落进 `<=asof` 可见集 **且落在 per-code 尾窗 k=40 里** → `tail_changed`。
+      * **分支 B（刷新在 16:30 之后）**：asof 日 22:15 的文件**已有** asof 当日 H bar；次日刷新只加 asof 之后
+        的 bar（两种 scope 都看不见）→ 只剩 `KEEP=250` 封顶挤出最老一根（98/122 code 已到顶，仍在
+        `< asof` 可见集内）→ `deep_changed`。
+    **两个分支都会每天告警**，只是类别不同。实测到的两次刷新 mtime（01-01 18:28、01-02 13:01）都落在
+    非交易日，**无法判定 1-04 会走哪个分支** → 本工具两个都算，值班时按实际输出对照。
+    """
     path = os.path.join(src, "signals", "e62e__ah_premium_chg", "local_state", HK_FILE)
     if not os.path.isfile(path):
         return {"group": HK_GROUP, "file": HK_FILE, "available": False}
     with open(path, encoding="utf-8") as f:
         obj = json.load(f)
-    base = _hk_strip(obj, asof)
-    d1, a1, e1, v1 = hk_refresh(base, asof, HK_SPEC, day=1)
-    d2, a2, e2, v2 = hk_refresh(d1, asof, HK_SPEC, day=2)
     out = {"group": HK_GROUP, "file": HK_FILE, "available": True, "asof": asof,
            "cap": HK_SPEC["cap"], "freq": HK_SPEC["freq"], "readers": HK_SPEC["readers"],
            "reader_scope": HK_SPEC["reader_scope"], "read_depth": HK_SPEC["read_depth"],
-           "refreshes": [{"day": 1, "rows_appended": a1, "rows_evicted_by_cap": e1,
-                          "rows_evicted_inside_visible_set": v1},
-                         {"day": 2, "rows_appended": a2, "rows_evicted_by_cap": e2,
-                          "rows_evicted_inside_visible_set": v2,
-                          "note": "稳态：已到顶的 code 每次刷新都挤出最老一根"}],
-           "scopes": {}}
-    for tag, strict in (("date<=asof（现行）", False), ("date<asof（提议）", True)):
-        a = hk_fingerprint(base, asof, strict=strict)
-        row = {"asof_state": a, "after": []}
-        for day, st in ((1, d1), (2, d2)):
-            b = hk_fingerprint(st, asof, strict=strict)
-            row["after"].append({"day": day, "state": b,
-                                 "drift_check": classify(HK_GROUP, a, b),
-                                 "per_sym_tail": {"k": 40,
-                                                  "changed": a["tail"]["sha256"] != b["tail"]["sha256"]}})
-        out["scopes"][tag] = row
+           "branches": {}}
+    for tag, strip in (("A 刷新<16:30（asof 当日 bar 缺）", True),
+                       ("B 刷新>=16:30（asof 当日 bar 已在）", False)):
+        base = _hk_strip(obj, asof) if strip else obj
+        d1, a1, e1, v1 = hk_refresh(base, asof, HK_SPEC, day=1)
+        d2, a2, e2, v2 = hk_refresh(d1, asof, HK_SPEC, day=2)
+        row = {"asof_state_rows": sum(len(v["dates"]) for v in base.values()),
+               "refreshes": [{"day": 1, "rows_appended": a1, "rows_evicted_by_cap": e1,
+                              "rows_evicted_inside_visible_set": v1},
+                             {"day": 2, "rows_appended": a2, "rows_evicted_by_cap": e2,
+                              "rows_evicted_inside_visible_set": v2,
+                              "note": "稳态：已到顶的 code 每次刷新都挤出最老一根"}],
+               "scopes": {}}
+        for stag, strict in (("date<=asof（现行）", False), ("date<asof（提议）", True)):
+            a = hk_fingerprint(base, asof, strict=strict)
+            items = []
+            for day, st in ((1, d1), (2, d2)):
+                b = hk_fingerprint(st, asof, strict=strict)
+                items.append({"day": day, "state": b, "drift_check": classify(HK_GROUP, a, b),
+                              "per_sym_tail": {"k": 40,
+                                               "changed": a["tail"]["sha256"] != b["tail"]["sha256"]}})
+            row["scopes"][stag] = {"asof_state": a, "after": items}
+        out["branches"][tag] = row
     out["harmless"] = True
     out["why"] = ("asof 当日 H bar 读不到（读集 = date <= cal[g-1]）；被 250 封顶挤掉的最老行远在读集之外"
-                  "（读深 max 36 << 250）")
+                  "（读深 max 36 << 250）——两个分支的告警都不是『历史被改』")
     return out
 
 
@@ -368,6 +384,13 @@ def build(asof=DEFAULT_ASOF, src=SRC):
     groups = [g for g in groups if g.get("available")]
     n_alarm = n_alarm_steady = 0
     for g in groups:
+        if "branches" in g:                      # hk：两个分支取「有告警」的那个计入
+            hits = [b["scopes"]["date<=asof（现行）"]["after"] for b in g["branches"].values()]
+            if any(h[0]["drift_check"] != "none" for h in hits):
+                n_alarm += 1
+            if any(h[1]["drift_check"] != "none" for h in hits):
+                n_alarm_steady += 1
+            continue
         cur = g["scopes"]["date<=asof（现行）"]["after"]
         if cur[0]["drift_check"] != "none":
             n_alarm += 1
@@ -391,6 +414,26 @@ def main():
           % (res["asof"], res["n_groups_alarming_current_scope"], res["n_groups"],
              res["n_groups_alarming_steady_state"], res["n_groups"], res["all_harmless"]))
     for g in res["groups"]:
+        if "branches" in g:
+            print("\n- %s/%s  cap=%s freq=%s 读者=%s 读深=%s"
+                  % (g["group"], g["file"], g["cap"], g["freq"], ",".join(g["readers"]), g["read_depth"]))
+            for btag, b in g["branches"].items():
+                print("  【分支 %s】快照时可见行 %d" % (btag, b["asof_state_rows"]))
+                for r in b["refreshes"]:
+                    print("    第 %d 次刷新：追加 %d 行、封顶挤出 %d 行（落在 asof 可见集内 %d 行）"
+                          % (r["day"], r["rows_appended"], r["rows_evicted_by_cap"],
+                             r["rows_evicted_inside_visible_set"]))
+                for stag, row in b["scopes"].items():
+                    a = row["asof_state"]
+                    for it in row["after"]:
+                        bb = it["state"]
+                        t = it.get("per_sym_tail")
+                        print("    %-18s 快照→第%d次刷新: n_rows %s→%s last %s→%s → %s%s"
+                              % (stag, it["day"], a["n_rows"], bb["n_rows"], a["last_date"],
+                                 bb["last_date"], it["drift_check"],
+                                 ("  | tail k=%s changed=%s" % (t["k"], t["changed"])) if t else ""))
+            print("  无害理由：%s" % g["why"])
+            continue
         print("\n- %s/%s  cap=%s freq=%s 读者=%s 读深=%s"
               % (g["group"], g["file"], g["cap"], g["freq"], ",".join(g["readers"]),
                  g.get("read_depth") or (g.get("read_depth_measured") or {}).get("max")))

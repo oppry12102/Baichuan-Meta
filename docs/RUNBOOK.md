@@ -68,8 +68,12 @@ python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤�
     追加 **T-1** 的日频行，asof 日 22:15 快照时还没有 asof 当日那一行（`date == asof` 落在 `date<=asof` 的可见集里）。
     读它们的 `810f__mainflow` / `810f__margin_cool` 都是**严格 `date < asof`** → 那一行永远读不到。
     另：fflow 有 `KEEP_FF=320` 封顶且 **493/510 symbol 已到顶** → 每天还会挤掉最老一行（深度 320，远在读深 60 之外）。
-  - `signals/e62e__ah_premium_chg/local_state/hk_qfq_recent.json` → **`tail_changed`（per_sym_k=40）**：e62e `daily_maint.py`
-    每天重写快照（`KEEP=250`，98/122 code 已到顶）；e62e 只读 `date <= cal[g-1]` → asof 当日那根 H bar 永远读不到。
+  - `signals/e62e__ah_premium_chg/local_state/hk_qfq_recent.json` → e62e `daily_maint.py` 每天重写快照
+    （`KEEP=250`，98/122 code 已到顶）；e62e 只读 `date <= cal[g-1]` → asof 当日那根 H bar 永远读不到。
+    **两个分支，看刷新时刻**（`daily_maint.py`：16:30 前取前一日、之后取当日）：
+    刷新在 16:30 **之前** → asof 22:15 缺当日 bar → 次日补上进尾窗 → **`tail_changed`（per_sym_k=40）**；
+    刷新在 16:30 **之后** → asof 22:15 已有当日 bar → 次日只剩 `KEEP=250` 挤出最老一根 → **`deep_changed`**。
+    实测两次刷新（01-01 18:28、01-02 13:01）都在非交易日，**1-04 走哪个分支未知** → 以 `drift_check` 实际输出为准。
   - **所以「对 extra / fund 组 deep_changed 是最可信的告警」在 fflow/rzrq/hk 上每天都不成立** —— 那三条是刷新噪声，
     不是历史被改。要判断有没有真修订，看 `upstream_revision_ledger` 有没有同刻的 `revised`，或跑 `t1_append_noise_audit.py`
     对照「提议 scope（date<asof）+ per-symbol 尾窗」是否吸收（吸收 = 噪声；不吸收 = 真改）。
@@ -136,5 +140,5 @@ python3 -m unittest discover -s tests      # 不要 tests.test_x 形式（tests 
 python3 code/snapshot_day.py --all --verify-only
 ```
 
-2027-01-02 基线：**194 tests OK**（182 + 5c41 t1_append_noise 12；be32 在途未提交的 `extra_tail_bound_audit` 及其测试不计入）；冻结 `20270104-p1-riskgate.md` = `f8752bc7…`、`20270104-p2-ceiling-decomposition.md` = `ee8ff698…`。
+2027-01-02 基线：**201 tests OK**（182 + 5c41 t1_append_noise 15 + extra_tail_margin 4；be32 在途未提交的 `extra_tail_bound_audit` 及其测试不计入）；冻结 `20270104-p1-riskgate.md` = `f8752bc7…`、`20270104-p2-ceiling-decomposition.md` = `ee8ff698…`。
 首日快照（1-04）建锚点预计 **~40s**（26.4s → +cache/fund 逐 symbol 可见行 ~7s + d624/ann 全前缀免尾窗哈希）；锚点 ~1.37MB。

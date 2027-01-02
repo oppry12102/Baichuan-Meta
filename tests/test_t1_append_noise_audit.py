@@ -203,10 +203,55 @@ class ReadOnlyTest(unittest.TestCase):
         self.assertEqual(before, snap(), "audit 不得在 src 下写任何文件")
         self.assertEqual(res["n_groups"], 4)
         # 合成树里三个文件都缺 asof 当日行 → 现行 scope 下都必须预测为会变
-        cur = {g["file"]: g["scopes"]["date<=asof（现行）"]["after"][0]["drift_check"] for g in res["groups"]}
+        def first_day(g):
+            if "branches" in g:                    # hk：取分支 A（asof 当日 bar 缺）的第 1 次刷新
+                return g["branches"]["A 刷新<16:30（asof 当日 bar 缺）"]["scopes"]["date<=asof（现行）"]["after"][0]
+            return g["scopes"]["date<=asof（现行）"]["after"][0]
+
+        cur = {g["file"]: first_day(g)["drift_check"] for g in res["groups"]}
         self.assertEqual(cur["fflow.json"], "deep_changed(no_tail)")
         self.assertEqual(cur["rzrq.json"], "deep_changed(no_tail)")
         self.assertEqual(cur["hk_qfq_recent.json"], "tail_changed")
+
+
+class HkBranchTest(unittest.TestCase):
+    """hk 的两个分支：刷新在 16:30 前（asof 当日 bar 缺）vs 后（已在）——两类都会每天告警，只是类别不同。"""
+
+    ASOF = "2026-12-31"
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.src = os.path.join(self.td.name, "stock-live")
+        self.cap = 250
+        ds = ["2026-%02d-%02d" % (1 + i // 28, 1 + i % 28) for i in range(self.cap)]
+        ds[-1] = self.ASOF
+        w(os.path.join(self.src, "signals/e62e__ah_premium_chg/local_state/hk_qfq_recent.json"),
+          {"00168": {"dates": ds, "closes": [10.0 + i for i in range(self.cap)]}})
+
+    def test_branch_a_tail_changed(self):
+        """分支 A：22:15 缺 asof 当日 bar → 次日补上落进 per-code 尾窗 → tail_changed。"""
+        g = T.audit_hk(self.ASOF, src=self.src)
+        a = g["branches"]["A 刷新<16:30（asof 当日 bar 缺）"]["scopes"]["date<=asof（现行）"]["after"][0]
+        self.assertEqual(a["drift_check"], "tail_changed")
+        self.assertTrue(a["per_sym_tail"]["changed"])
+
+    def test_branch_b_deep_changed_from_cap(self):
+        """分支 B：22:15 已有 asof 当日 bar → 次日只加 asof 之后的 bar；稳态只剩封顶挤出 → deep_changed。"""
+        g = T.audit_hk(self.ASOF, src=self.src)
+        b = g["branches"]["B 刷新>=16:30（asof 当日 bar 已在）"]["scopes"]["date<=asof（现行）"]["after"]
+        self.assertEqual(b[0]["drift_check"], "none", "第 1 次刷新只加 asof 之后的 bar，两种 scope 都看不见")
+        self.assertEqual(b[1]["drift_check"], "deep_changed", "稳态：98/122 code 已到顶，挤出最老一根")
+        self.assertFalse(b[1]["per_sym_tail"]["changed"], "挤出发生在深度 250，远在读深 36 之外")
+
+    def test_both_branches_alarm(self):
+        """两个分支都必须在现行 scope 下产生告警（分支 A 第 1 次就报，分支 B 稳态报）。"""
+        g = T.audit_hk(self.ASOF, src=self.src)
+        hits = []
+        for b in g["branches"].values():
+            hits.append([x["drift_check"] for x in b["scopes"]["date<=asof（现行）"]["after"]])
+        self.assertTrue(any(h != "none" for h in hits[0]))
+        self.assertTrue(any(h != "none" for h in hits[1]))
 
 
 if __name__ == "__main__":
