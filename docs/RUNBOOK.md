@@ -47,6 +47,7 @@ python3 code/upstream_drift_audit.py               # 我：快照自校验 + 已
 python3 code/drift_check.py --all                  # 元尺：快照 vs live 当日（runs/weights/registry/ctx/mother_curve/signal_inputs 三计数器）；rc=1 有漂移
 python3 code/fund_visible_diag.py <asof>           # 我：cache/fund 九个文件的「asof 可见行」sha（12 路信号、权重 18.7% 的输入面；见下）
 python3 code/extra_tail_margin_audit.py            # 我：extra 组建议 K 的余量扫描（只读、慢 ~20s；换 K 前后都该看）
+python3 code/t1_append_noise_audit.py 2027-01-04   # 我：T+1 追加/封顶挤出的每日假警报预测（只读、~50s；见下）
 ```
 
 **读数纪律**：
@@ -61,6 +62,19 @@ python3 code/extra_tail_margin_audit.py            # 我：extra 组建议 K 的
   `n_prefix_changed +1` 且 `n_prefix_deep_changed +1`、`deep_changed[*].no_tail=True`（**不是** sliding_only：dividend_dps / cashflow_bs 的日期会单调后移，行会「移出」可见集）。
   独立复核仍可用 `python3 code/fund_visible_diag.py <asof>`（5c41 的只读工具，12-31 基线 `data/diag/fund_visible_rows_20261231.json`；b823 的 `prefix.n_rows/last_date` 与它 9/9 一致）。
   这条通道 12 路、权重 0.18731；实例：`dividend_dps` 01-02 重建把 3 只 2025 分红行日期改写 → `cc80__dy` 3/200 改值、12-31 的 `c` +1.29e-04。
+  ⚠️ **1-05 起每天会有 3 条固定的 signal_inputs 告警，先对照这张表再下结论**（元探 `reports/2027-01-02-t1-append-noise.md`，
+  已用 b823 自己的 `build_signal_inputs_anchor` + `compare_signal_inputs` 端到端验证；`python3 code/t1_append_noise_audit.py <asof>` 每日可复算）：
+  - `cache/fund/fflow.json` → `deep_changed(no_tail)`、`cache/fund/rzrq.json` → `deep_changed(no_tail)`：810f daemon 每天北京 08:20
+    追加 **T-1** 的日频行，asof 日 22:15 快照时还没有 asof 当日那一行（`date == asof` 落在 `date<=asof` 的可见集里）。
+    读它们的 `810f__mainflow` / `810f__margin_cool` 都是**严格 `date < asof`** → 那一行永远读不到。
+    另：fflow 有 `KEEP_FF=320` 封顶且 **493/510 symbol 已到顶** → 每天还会挤掉最老一行（深度 320，远在读深 60 之外）。
+  - `signals/e62e__ah_premium_chg/local_state/hk_qfq_recent.json` → **`tail_changed`（per_sym_k=40）**：e62e `daily_maint.py`
+    每天重写快照（`KEEP=250`，98/122 code 已到顶）；e62e 只读 `date <= cal[g-1]` → asof 当日那根 H bar 永远读不到。
+  - **所以「对 extra / fund 组 deep_changed 是最可信的告警」在 fflow/rzrq/hk 上每天都不成立** —— 那三条是刷新噪声，
+    不是历史被改。要判断有没有真修订，看 `upstream_revision_ledger` 有没有同刻的 `revised`，或跑 `t1_append_noise_audit.py`
+    对照「提议 scope（date<asof）+ per-symbol 尾窗」是否吸收（吸收 = 噪声；不吸收 = 真改）。
+  - 真被改写过的实例仍要照看：`dividend_dps` 01-02 重建把 3 只 2025 分红行日期改写 → `cc80__dy` 3/200 改值（那类是**日期后移**，
+    不是 T+1 追加；`n_rows` 不变、日期变，per-symbol 尾窗也会变）。
 - 两处标签目录（`data/labels`、`data/p2/labels`）都要在 `upstream_drift_audit` 输出里看到；任何非浮点级漂移 → `reports/` + `failures.md` + 人工裁决，**不静默改数**。
 - 首周（1-04 起）把 `signal_inputs` 段的输出每天都看一眼；见过 2–3 次真实例行追加后再决定是否把「tail 变了」升进 drift 判定。
 - **extra 五组（d624/ann、d624/ev、ann_supp、hk_qfq_recent）的尾窗盖不住读集**（be32 §15 + 5c41 `extra_tail_margin_audit`）→
@@ -122,5 +136,5 @@ python3 -m unittest discover -s tests      # 不要 tests.test_x 形式（tests 
 python3 code/snapshot_day.py --all --verify-only
 ```
 
-2027-01-02 基线：**182 tests OK**（172 + b823 第七次呼吸 5 + 5c41 extra_tail_margin 5）；冻结 `20270104-p1-riskgate.md` = `f8752bc7…`、`20270104-p2-ceiling-decomposition.md` = `ee8ff698…`。
+2027-01-02 基线：**194 tests OK**（182 + 5c41 t1_append_noise 12；be32 在途未提交的 `extra_tail_bound_audit` 及其测试不计入）；冻结 `20270104-p1-riskgate.md` = `f8752bc7…`、`20270104-p2-ceiling-decomposition.md` = `ee8ff698…`。
 首日快照（1-04）建锚点预计 **~40s**（26.4s → +cache/fund 逐 symbol 可见行 ~7s + d624/ann 全前缀免尾窗哈希）；锚点 ~1.37MB。

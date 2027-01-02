@@ -130,10 +130,19 @@ def _hk(asofs, cal):
 
 
 def _ann_supp(cal, asof):
-    """ann_supp 每股读集 = 该股当前窗口内每条 + 同模板上一条（首发判据）。
+    """4741 ann_supp 的**真实**读集深度（2027-01-02 订正：上一口公布的 782 是低估，见下）。
 
-    真实的 4741 读集是「d624 ann + ann_supp 合并后」的：supp 行也要看同模板上一条
-    （可能落在 d624 老历史里）。这里用合并后的数据算 depth（更接近真实）。
+    读集定义（与 `_d624_ann` 同源，4741 两路的 `_ann()` 把 d624 与 ann_supp **合并去重**后判定）：
+        读集 = 合并表里「交易日索引 j ∈ [g-99, g] 且 v<=g 的行」 ∪ 「每条窗口行的同模板上一条」
+        （W_NEW=80 → 窗口 [g-99,g]；THR_NEW=250 只决定「上一条」是否算首发，不改变读集；
+          SMOOTH_K=20 使窗口再向前扩 19 个交易日 → j >= g-98）
+    深度 = 合并表 date<=asof 的可见行数 − 读集最老行下标。
+
+    订正记录（2027-01-02T05:53Z）：我上一口报告里写「合并表深度 up to 782（sz300014 的 #年年度业绩预告
+    上一条在 2024-02-05）」、工具输出 1866（sh601633）。两者**口径不同**：782 是「supp 行自己的同模板上一条」
+    落在合并表里的深度，而 1866 是**整张合并表**的读深（窗口行的同模板上一条可以极远，与 d624/ann 的
+    首发判据同病）。本函数返回整表口径；per-symbol 尾窗无论取哪个数都定义不了读集（这也正是 b823
+    对 ann_supp 改用「全可见前缀」的理由）。
     """
     import re as _re
     NUM = _re.compile(r"\d+")
@@ -153,23 +162,27 @@ def _ann_supp(cal, asof):
     sp = json.load(open(os.path.join(SRC, "signals/4741__evt_first/local_state/ann_supp.json")))
     D = os.path.join(SHARE, "d624/ann")
     g = bisect.bisect_right(cal, asof) - 1
+    span = W_NEW + SMOOTH_K - 2          # j >= g - span（窗口 [g-99,g] 再含平滑）
     worst = (0, None)
+    worst_d624 = (0, None)
     tot_read = 0
+    n_supp_new = 0
     for sym in sorted(sp):
-        rows = []
         try:
             rows = json.load(open(os.path.join(D, sym + ".json")))
         except Exception:
             rows = []
         m = [((a.get("date") or "")[:10], norm(a.get("title") or "")) for a in rows]
+        m = [x for x in m if x[0] and x[0] <= asof]
         have = set(m)
         for a in sp.get(sym) or []:
             d = (a[0] or "")[:10]
             kk = norm(a[1] or "")
-            if (d, kk) not in have:
+            if d and d <= asof and (d, kk) not in have:
                 m.append((d, kk))
                 have.add((d, kk))
-        m = sorted(x for x in m if x[0] and x[0] <= asof)
+                n_supp_new += 1
+        m.sort()
         n = len(m)
         if not n:
             continue
@@ -180,7 +193,7 @@ def _ann_supp(cal, asof):
             pos[k].append(i)
         read = set()
         for i in range(n):
-            if vdx[i] <= g and g - 99 <= idx[i] <= g:
+            if vdx[i] <= g and g - span <= idx[i] <= g:
                 read.add(i)
                 lst = pos[m[i][1]]
                 p = bisect.bisect_left(lst, i)
@@ -189,16 +202,16 @@ def _ann_supp(cal, asof):
         if not read:
             continue
         tot_read += len(read)
-        # 可见行末 = n（所有行 date<=asof）；depth = n - min(read)
         d = n - min(read)
         if d > worst[0]:
             worst = (d, sym)
     return {"group": "signals/4741__*/local_state/ann_supp.json",
             "suggested_k": SUGGESTED["ann_supp_per_symbol"], "asof": asof,
             "max_depth": worst[0], "worst_symbol": worst[1],
-            "rows_read_total": tot_read,
-            "note": "读集 = 合并(d624 ann + ann_supp) 后窗口[g-99,g]行 ∪ 同模板上一条；"
-                    "建议 k=12 只是『当天行数』，不是读集深度"}
+            "rows_read_total": tot_read, "n_supp_rows_new": n_supp_new,
+            "note": "读集 = 合并(d624 ann + ann_supp 去重) 后 j∈[g-98,g] 且 v<=g 的行 ∪ 同模板上一条；"
+                    "深度按**整张合并表**算（上一口公布的 782 是「supp 行自己的同模板上一条」口径，"
+                    "两者都说明 per-symbol 尾窗定义不了读集）；建议 k=12 只是『当天行数』"}
 
 
 def _d624_ann(cal, asofs):
@@ -266,29 +279,51 @@ def _d624_ann(cal, asofs):
 
 
 def _d624_ev(cal, asofs):
+    """d624/ev 的**真实**读集深度（2027-01-02 修正：上一版漏了分数平滑窗口 SMOOTH_K=20）。
+
+    4741 两路的读法（源码）：
+      evt_first  factor: for j,v,w in _ev_groups: 贡献当且仅当 j<=g 且 max(j,v,g0) <= min(g, j+W_EV-1)，
+                 其中 g0 = g-SMOOTH_K+1、v = bisect_right(cal,d) = 该行首次可见的决策日索引；
+      evt_subst  _raw(s, idx, pos, gp) 对 d < idx[gp] 且 0 <= gp-j < W_EV 的行计分，gp ∈ [g0, g]。
+    两路合并后：一行被读 ⟺ 存在 gp∈[g0,g] 使 gp >= v 且 gp - j < W_EV ⟺ v <= g 且 j >= g - W_EV - SMOOTH_K + 2。
+    （j = bisect_left(cal,d)；d 是交易日时 v = j+1 → 相当于 j ∈ [g-98, g-1]，比我上一版的 [g-79,g-1] 深 19 行。）
+
+    深度 = n_vis（date<=asof 的可见行数）− 读集最老行的下标。因为 j、v 都随日期单调不减，
+    读集是「j >= g-98 的后缀」∩「v <= g 的前缀」= 一段连续区间，两次 bisect 即可。
+    """
     D = os.path.join(SHARE, "d624/ev")
+    span = W_EV + SMOOTH_K - 2          # j >= g - span
     data = {}
     for fn in sorted(os.listdir(D)):
         if not fn.endswith(".json"):
             continue
         j = json.load(open(os.path.join(D, fn)))
         rows = (j.get("ev") if isinstance(j, dict) else j) or []
-        data[fn] = sorted(str(r[0])[:10] for r in rows if r and str(r[0])[:10])
+        ds = sorted(str(r[0])[:10] for r in rows if r and str(r[0])[:10])
+        data[fn] = (ds, [bisect.bisect_left(cal, d) for d in ds],
+                    [bisect.bisect_right(cal, d) for d in ds])
     worst = (0, None, None)
+    hist = {}
     for asof in asofs:
         g = bisect.bisect_right(cal, asof) - 1
-        if g < 0 or cal[g] != asof:
+        if g < 0 or cal[g] != asof or g - span < 0:
             continue
-        lo = cal[g - (W_EV - 1)] if g - (W_EV - 1) >= 0 else None
-        if lo is None:
-            continue
-        for fn, ds in data.items():
-            n = sum(1 for d in ds if lo <= d < asof)
-            if n > worst[0]:
-                worst = (n, asof, fn)
+        for fn, (ds, js, vs) in data.items():
+            n_vis = bisect.bisect_right(ds, asof)
+            lo = bisect.bisect_left(js, g - span)
+            hi = bisect.bisect_right(vs, g)
+            if lo >= hi:
+                continue
+            d = n_vis - lo
+            hist[d] = hist.get(d, 0) + 1
+            if d > worst[0]:
+                worst = (d, asof, fn)
     return {"group": "d624/ev", "suggested_k": SUGGESTED["d624_ev_flat"],
             "max_depth": worst[0], "worst_asof": worst[1], "worst_file": worst[2],
-            "note": "读集 = age∈[0,80) 交易日的行（4741 两路）"}
+            "hist_tail": sorted(hist.items())[-5:],
+            "margin": SUGGESTED["d624_ev_flat"] - worst[0],
+            "note": "读集 = 存在 gp∈[g-SMOOTH_K+1,g] 使 gp>=v 且 gp-j<W_EV 的行"
+                    "（即 v<=g 且 j>=g-98；含 20 日分数平滑窗口）"}
 
 
 def main():

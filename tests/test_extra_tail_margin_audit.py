@@ -131,5 +131,63 @@ class CalTest(unittest.TestCase):
             M.SRC = _s
 
 
+class EvReadSetTest(unittest.TestCase):
+    """d624/ev 读集含 SMOOTH_K=20 平滑窗口（2027-01-02 修正：上一版只算 age∈[0,80)，全期 max 少 1）。"""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self._src, self._share = M.SRC, M.SHARE
+        M.SRC = os.path.join(self.td.name, "stock-live")
+        M.SHARE = self.td.name
+        # A 股日历：130 个工作日
+        import datetime as _dt
+        d = _dt.date(2026, 1, 5)
+        self.cal = []
+        while len(self.cal) < 130:
+            if d.weekday() < 5:
+                self.cal.append(d.isoformat())
+            d += _dt.timedelta(days=1)
+        w(os.path.join(M.SRC, "cache/bars/sh000300.json"),
+          {"bars": {x: {"close": 1.0} for x in self.cal}})
+
+    def tearDown(self):
+        M.SRC, M.SHARE = self._src, self._share
+
+    def _ev(self, dates):
+        w(os.path.join(M.SHARE, "d624/ev/sh600000.json"),
+          {"ev": [[x, "warn", -1] for x in dates]})
+
+    def test_smoothing_window_extends_readset(self):
+        """一行落在 [g-98, g-80]（旧口径 age∈[0,80) 之外、含平滑窗口在内）→ 必须被算进读集。"""
+        g = len(self.cal) - 1
+        old_row = self.cal[g - 90]        # age=90：旧口径看不到，含平滑窗口看得到
+        self._ev([old_row])
+        out = M._d624_ev(self.cal, [self.cal[g]])
+        self.assertEqual(out["max_depth"], 1, "j=g-90 在 [g-98,g] 内 → 被读；深度 = 1 行")
+
+    def test_row_outside_98_is_not_read(self):
+        g = len(self.cal) - 1
+        self._ev([self.cal[g - 105]])     # j = g-105 < g-98 → 不读
+        out = M._d624_ev(self.cal, [self.cal[g]])
+        self.assertEqual(out["max_depth"], 0)
+
+    def test_k60_margin_reported(self):
+        """返回里必须带 margin（K=60 − max_depth），供 1-04 值班直接读余量。"""
+        g = len(self.cal) - 1
+        self._ev([self.cal[g - 5]])
+        out = M._d624_ev(self.cal, [self.cal[g]])
+        self.assertIn("margin", out)
+        self.assertEqual(out["margin"], M.SUGGESTED["d624_ev_flat"] - out["max_depth"])
+
+    def test_no_writes(self):
+        g = len(self.cal) - 1
+        self._ev([self.cal[g - 5]])
+        d = os.path.join(M.SHARE, "d624/ev")
+        before = sorted(os.listdir(d))
+        M._d624_ev(self.cal, [self.cal[g]])
+        self.assertEqual(before, sorted(os.listdir(d)), "只读诊断不得写盘")
+
+
 if __name__ == "__main__":
     unittest.main()
