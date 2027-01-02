@@ -81,6 +81,50 @@ class LabelDriftTests(unittest.TestCase):
                              "skipped_not_mature_or_calendar_missing")
 
 
+class SignalCodeShaTests(unittest.TestCase):
+    """抓「仍是 present 但 signal.py 换了」——drift_check.compare_registry 的盲区。"""
+
+    def _fixture(self, root: Path, *, snap_sha: str, live_sha: str, live_scores=None):
+        _write(root / "snap" / "2026-12-31" / "registry.json",
+               {"s1": {"sha256": snap_sha, "present": True, "meta": {"thesis": "abc"}}})
+        _write(root / "live" / "state" / "registry.json",
+               {"s1": {"sha256": live_sha, "present": True, "meta": {"thesis": "abc def"}}})
+        _write(root / "snap" / "2026-12-31" / "runs" / "s1.json",
+               {"sid": "s1", "ok": True, "scores": {"sh600000": 1.0}})
+        _write(root / "live" / "state" / "runs" / "2026-12-31" / "s1.json",
+               {"sid": "s1", "ok": True, "scores": live_scores or {"sh600000": 1.0}})
+
+    def test_detects_code_change_without_present_flip(self):
+        from code.upstream_drift_audit import audit_signal_code_sha
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._fixture(root, snap_sha="a" * 64, live_sha="b" * 64)
+            res = audit_signal_code_sha("2026-12-31", root / "live", root / "snap")
+            self.assertTrue(res["available"])
+            self.assertEqual(res["n_changed"], 1)
+            row = res["changed"][0]
+            self.assertEqual(row["present"], [True, True])   # present 没翻 → drift_check 会漏
+            self.assertEqual(row["n_scores_changed_on_asof"], 0)
+            self.assertEqual(row["thesis_appended"], " def")
+
+    def test_flags_when_scores_actually_changed(self):
+        from code.upstream_drift_audit import audit_signal_code_sha
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._fixture(root, snap_sha="a" * 64, live_sha="b" * 64,
+                          live_scores={"sh600000": 2.0})
+            res = audit_signal_code_sha("2026-12-31", root / "live", root / "snap")
+            self.assertEqual(res["changed"][0]["n_scores_changed_on_asof"], 1)
+
+    def test_no_change_is_clean(self):
+        from code.upstream_drift_audit import audit_signal_code_sha
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._fixture(root, snap_sha="a" * 64, live_sha="a" * 64)
+            res = audit_signal_code_sha("2026-12-31", root / "live", root / "snap")
+            self.assertEqual(res["n_changed"], 0)
+
+
 class BarEventTests(unittest.TestCase):
     """bar 事件口径委托给 drift_check.compare_bar_events（a94c mail#783）——这里只钉「确实委托」。"""
 

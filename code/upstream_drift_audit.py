@@ -8,7 +8,9 @@
       1. 快照自身是否完好（manifest 逐字节复核——drift_check 不做）；
       2. **已落盘的标签**（data/labels/）用今天的 cache/bars 重算是否仍一致
          （标签是 P2 的收益坐标，且 label_for 读的是**活的** bars，没有快照锚点）；
-      3. cache/bars 在快照之后是否仍被追溯修订 —— **直接复用** `code/drift_check.compare_bar_events`
+      3. **信号代码 sha 变更**（`present` 未翻转的那种）——`drift_check.compare_registry`
+         只报 added/removed/present_flipped，**漏掉「仍是 present 但 signal.py 换了」**；
+      4. cache/bars 在快照之后是否仍被追溯修订 —— **直接复用** `code/drift_check.compare_bar_events`
          （元尺按 a94c mail#783 定的口径：按事件 `at` 时间戳筛、只认 (day,symbol) 净 close 变化、
          同值换源不算漂移）。本脚本不再自带第二套 bar 事件口径，避免两份实现各自漂移。
 
@@ -69,6 +71,47 @@ def audit_snapshot_integrity(asof: str) -> dict:
             "snapshot_created_at_utc": meta.get("created_at_utc"),
             # 关键事实：快照不含 bars，故标签端没有不可变锚点（见 reports/ 的口径说明）。
             "snapshot_contains_bars": has_bars}
+
+
+def audit_signal_code_sha(asof: str, src: Path = SRC, snapshots: Path = SNAPSHOTS) -> dict:
+    """快照 registry 记的 signal.py sha vs 今天的 live registry —— 抓「代码换了但 present 没翻」。
+
+    池的身份其实是 (sid, code_sha) 对，不只是 sid 集合：`drift_check.compare_registry`
+    只报 added/removed/present_flipped，present 不变而代码变更的信号会漏检。
+    同时报告该信号在快照日 scores 是否真的变了（区分「只改文档/数据源路径」与「改了计算」）。
+    """
+    snap_reg_p = snapshots / asof / "registry.json"
+    live_reg_p = src / "state" / "registry.json"
+    if not (snap_reg_p.is_file() and live_reg_p.is_file()):
+        return {"asof": asof, "available": False}
+    snap_reg, live_reg = _load(snap_reg_p), _load(live_reg_p)
+    if not isinstance(snap_reg, dict) or not isinstance(live_reg, dict):
+        return {"asof": asof, "available": False}
+    changed = []
+    for sid in sorted(set(snap_reg) & set(live_reg)):
+        a, b = snap_reg[sid], live_reg[sid]
+        if a.get("sha256") == b.get("sha256"):
+            continue
+        snap_scores_p = snapshots / asof / "runs" / f"{sid}.json"
+        live_scores_p = src / "state" / "runs" / asof / f"{sid}.json"
+        n_scores_changed = None
+        if snap_scores_p.is_file() and live_scores_p.is_file():
+            sa = _load(snap_scores_p).get("scores")
+            sb = _load(live_scores_p).get("scores")
+            if isinstance(sa, dict) and isinstance(sb, dict):
+                n_scores_changed = sum(1 for k in set(sa) | set(sb) if sa.get(k) != sb.get(k))
+        ta = (a.get("meta") or {}).get("thesis") or ""
+        tb = (b.get("meta") or {}).get("thesis") or ""
+        changed.append({
+            "sid": sid,
+            "present": [a.get("present"), b.get("present")],
+            "sha256_snapshot": a.get("sha256"),
+            "sha256_live": b.get("sha256"),
+            "n_scores_changed_on_asof": n_scores_changed,
+            "thesis_len": [len(ta), len(tb)],
+            "thesis_appended": tb[len(ta):][:200] if tb.startswith(ta) else None,
+        })
+    return {"asof": asof, "available": True, "n_changed": len(changed), "changed": changed}
 
 
 def audit_labels(src: Path = SRC, labels_dir: Path = LABELS) -> list[dict]:
@@ -137,6 +180,7 @@ def build_report(src: Path = SRC, snapshots: Path = SNAPSHOTS,
     snaps = [audit_snapshot_integrity(a) for a in asofs]
     return {"snapshots": snaps,
             "labels": audit_labels(src, labels_dir),
+            "signal_code_sha": {a: audit_signal_code_sha(a, src, snapshots) for a in asofs},
             "bar_events": {a: bar_events(src, snapshots, a) for a in asofs}}
 
 
@@ -160,6 +204,17 @@ def main() -> None:
               f" | bench Δ={row.get('bench_ret_abs_delta')}"
               f" | 标的 ret 变化 {row.get('n_ret_changed')}/{row.get('n_symbols')}"
               f" 最大 Δ={row.get('max_ret_abs_delta')}")
+    for asof, sc in report["signal_code_sha"].items():
+        if not sc.get("available"):
+            continue
+        if sc["n_changed"] == 0:
+            print(f"[信号代码 {asof}] 无变更")
+            continue
+        print(f"[信号代码 {asof}] {sc['n_changed']} 路 signal.py sha 变了"
+              f"（present 未翻转的会漏过 drift_check）：")
+        for x in sc["changed"]:
+            print(f"    {x['sid']}: present {x['present']} sha {str(x['sha256_snapshot'])[:12]}"
+                  f"→{str(x['sha256_live'])[:12]} 当日 scores 变化={x['n_scores_changed_on_asof']}")
     for asof, be in report["bar_events"].items():
         if not be.get("available"):
             print(f"[bars 事件 {asof}] 不可用：{be.get('reason')}")

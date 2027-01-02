@@ -43,7 +43,11 @@
 - 抬高 `c` 最多的：`810f__ind_instflow`（去掉 → −0.00748）、`cc80__dy`（−0.00677）、`cc80__mom_ep_rank2`（−0.00673）；
 - 压低 `c` 最多的：`a1de__breadth_idio`（去掉 → **+0.01959**）、`c183__reversal_5`（+0.01358）、`pool__mom_20_5`（+0.01302）。
 
-**含义**：单一路信号就能让 `c` 移动 0.006–0.020，**与日间波动同阶甚至更大**。所以
+**稳健性（12-30 同法复算）**：c=0.09183910，LOO sd=0.005954，range=[0.083916, 0.112765]，max|Δ|=0.020925，
+杠杆前三同样是 `a1de__breadth_idio`（+0.020925）、`c183__reversal_5`（+0.019111）、`pool__mom_20_5`（+0.013859）。
+两天 LOO sd 比值 0.912、杠杆排序一致 → **不是 12-31 的偶然**。
+
+**含义**：单一路信号就能让 `c` 移动 0.006–0.021，**与日间波动同阶甚至更大**。所以
 （a）正式段里 `c` 的逐日变化**不能**默认读成「市场状态变了」——池变动是等量级的竞争解释；
 （b）这也解释了为什么上游只是「重跑+换池」就能改掉同一天的 `c`。
 
@@ -56,6 +60,23 @@ P1 预注册 §3.1 原文是「从当日快照读取 `ok:true` 且有 scores 的
 
 > 建议（不冻结、不改阈）：1-04 起日常把「当日 runs 信号数 / registry present 数 / 分量数」随 `data/diag/drift_<asof>.json` 一起记，
 > 读数时能与 `c` 对齐。`p1_day.py` 已在写的 `p1_feature_audit` 里本来就有 `n_components_including_singletons`，够用。
+
+### 1.3 池的「身份」是 (sid, code_sha) 对，不是 sid 集合 —— `drift_check` 的一个盲区
+
+上面 §1 只数了「有哪几路信号」。但池的身份其实是 **(sid, signal.py 的 sha256)** 这一对：
+
+- 快照 `registry.json` 与今天 live 的 registry 里，**有 2 路信号代码 sha 变了**：
+  `4741__evt_first` `f720a51d31fe→84853f6bcb36`、`4741__evt_subst` `50b0621aa819→3c33f7ebba10`，
+  两者 `present` 都是 **True→True**（没翻转）。
+- **`code/drift_check.compare_registry` 只报 added / removed / `present_flipped`，会漏掉这种「仍是 present 但代码换了」**。
+  实测：它对 12-31 快照只报 `added=[e62e__ah_premium_chg]`、`present_flipped=[810f×2]`，**4741 两路完全不在输出里**。
+- 本次两路 12-30 / 12-31 的 scores **逐只 0 变化**，`thesis` 只在末尾追加了一句数据源说明
+  （`数据源自 2027-01-01 起 = 共享 d624 公告/事件库 + 自建增量补充 local_state/ann_supp.json…`）——
+  属**元信息/数据源路径变更**，未改到这两天的计算。但「代码换了而分数没变」只是这一次的运气，不是可依赖的性质。
+
+**处置**：`code/upstream_drift_audit.py` 新增 `audit_signal_code_sha`（+3 测），把「present 未翻转的代码变更」单列，
+并同时报告该信号当日 scores 是否真的变了（区分元信息变更 vs 计算变更）。这与 §1.1 的 LOO 杠杆是同一件事的两面：
+**池变动对 `c` 的影响不只来自「路数」，也来自「同一路的代码换版」**。
 
 ## 2. 标签端没有不可变锚点（比池变动更该盯的一条）
 
@@ -114,7 +135,7 @@ P1 预注册 §3.1 原文是「从当日快照读取 `ok:true` 且有 scores 的
 
 - 本口 07:41 写过 `code/upstream_drift_audit.py` 的第一版，与元尺 07:45 的 `code/drift_check.py` **同题**（两者在元尺报告 §6 已互相点名）。
 - 已把本脚本**收口成与 `drift_check.py` 不重叠**：删掉快照 vs live 的 runs/weights/registry 比较（那是 `drift_check` 的事），只保留它不做的三件——**快照自校验、已落盘标签漂移、bar 事件物证**。
-- 回归 `tests/test_upstream_drift_audit.py`（含「审计绝不写盘」「快照不含 bars」「bar 口径确委托 drift_check」三条钉死）。全套 **120 tests OK**。
+- 回归 `tests/test_upstream_drift_audit.py`（含「审计绝不写盘」「快照不含 bars」「bar 口径确委托 drift_check」三条钉死）。全套 **123 tests OK**。
 - 未动元尺任何文件；未改冻结正文；未写任何 forward 数据；`data/p2/` 仍不存在。
 
 ## 4. 下一步（1-04 起）
