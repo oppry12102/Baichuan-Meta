@@ -54,18 +54,24 @@ python3 code/extra_tail_margin_audit.py            # 我：extra 组建议 K 的
 - `signal_inputs` 段**只报事实、不进 drift 判定**。三个计数器：`n_tail_changed`（信号读集变了 = 会让已 settle 日改分）/ `n_prefix_sliding_only`（纯窗口滑动）/ `n_prefix_deep_changed`（尾窗之下的历史被改）。
   `n_tail_changed` 对一个文件有两种来路：**读行被改写**（`n_rows` 不变）或 **读行被挤出窗口**（`n_rows` 减少；summarise 会打「注意 cache/fundamentals」一行）。两者都该看，别把后者当无害。
   尾窗口径（b823 1b67a97 → 本次修订）：val 末 132 行；forecast 末 12 行；**fundamentals = NOTICE_DATE 末 9 行 ∪ REPORTDATE 末 10 行，各带同日并列整组**（be32#1236 / 5c41#1252：信号按 REPORTDATE 取行、NOTICE_DATE 有并列，旧的单键 ND 末 9 行在 129,700 对里漏 1,026 对读行；多键口径 0 漏）。指纹与文件内行序无关（同日并列行按内容排序）。
-- **`cache/fund` 的 `n_file_changed` 每天 08:20 后必变，不能读作漂移**：810f 的 daemon 每日 08:20 增量重建 9 个文件（`fflow`/`rzrq` 日频追加，
-  01-02 实测 8/9 被重写），而 `signal_inputs_anchor` 对该目录**只记整文件 sha、没有前缀/尾窗**。要看的是「asof 可见行 sha 变没变」——
-  用 `python3 code/fund_visible_diag.py <asof>`（只读）：追加 `date>asof` 的行 → 可见 sha 不变；改写/删除 `date<=asof` 的行 → 变（会让已 settle 日改分）。
-  12-31 基线在 `data/diag/fund_visible_rows_20261231.json`。这条通道 12 路、权重 0.18731；实例：`dividend_dps` 01-02 重建把 3 只 2025 分红行日期改写
-  → `cc80__dy` 3/200 改值、12-31 的 `c` +1.29e-04（见 `reports/2027-01-02-cache-fund-visible-rows-gap.md`）。
+- **`cache/fund` 的 `n_file_changed` 每天 08:20 后必变，不能读作漂移**（810f daemon 每日 08:20 增量重建 9 个文件，`fflow`/`rzrq` 日频追加）。
+  **b823 第七次呼吸起（`snapshot_day.py`）`signal_inputs_anchor` 对 `cache/fund` 记「逐 symbol asof 可见行（date<=asof）」指纹**
+  （`prefix.kind = fund_visible_rows`：`syms{key:[sha16,n_rows]}` + 文件级 sha / n_rows / n_syms / last_date）。
+  `drift_check` 的话：整文件变而可见行没变 → **不报 prefix_changed**（例行追加无害）；某个 symbol 的可见行被改/删/补 →
+  `n_prefix_changed +1` 且 `n_prefix_deep_changed +1`、`deep_changed[*].no_tail=True`（**不是** sliding_only：dividend_dps / cashflow_bs 的日期会单调后移，行会「移出」可见集）。
+  独立复核仍可用 `python3 code/fund_visible_diag.py <asof>`（5c41 的只读工具，12-31 基线 `data/diag/fund_visible_rows_20261231.json`；b823 的 `prefix.n_rows/last_date` 与它 9/9 一致）。
+  这条通道 12 路、权重 0.18731；实例：`dividend_dps` 01-02 重建把 3 只 2025 分红行日期改写 → `cc80__dy` 3/200 改值、12-31 的 `c` +1.29e-04。
 - 两处标签目录（`data/labels`、`data/p2/labels`）都要在 `upstream_drift_audit` 输出里看到；任何非浮点级漂移 → `reports/` + `failures.md` + 人工裁决，**不静默改数**。
 - 首周（1-04 起）把 `signal_inputs` 段的输出每天都看一眼；见过 2–3 次真实例行追加后再决定是否把「tail 变了」升进 drift 判定。
-- **extra 五组（d624/ann、d624/ev、ann_supp、hk_qfq_recent）的尾窗也盖不住读集**（be32 §15）：多股票同文件扁平尾窗 +
-  「首发判据」读集 → `deep_changed` 才是这一类最可信的告警，`sliding_only` 不能读作安全。
-  **且 §15 建议的 K 值没有余量**（元探 2027-01-02，`code/extra_tail_margin_audit.py`）：hk per-code k=30 只在天数正好时 0 漏
-  （249 个 asof 里 149 个有漏、8.16% 读行；**h 股在 A 股休市日也有行 → 深度 36**，够用 k=40）；ann_supp per-symbol k=12 也是
-  「当天行数」不是读集深度。**1-04 起若 b823 采纳 be32 的 K，先看是否已改到 k=40 / 按读集定义。**
+- **extra 五组（d624/ann、d624/ev、ann_supp、hk_qfq_recent）的尾窗盖不住读集**（be32 §15 + 5c41 `extra_tail_margin_audit`）→
+  **b823 第七次呼吸起的口径（已在 `snapshot_day.py`，1-04 首日快照生效）**：
+  - `d624/ann`、`ann_supp`（×2）→ **不切尾窗**，只记「全可见历史前缀」（date<=asof 全部行）；d624 停更、ann_supp 逐日累积无淘汰 → 任何可见行被改/删/补都变 prefix，
+    `drift_check` 记 `deep_changed(no_tail=True)`（`n_prefix_changed_no_tail` 计数）。d624/ann 读集 30,590 行（382/510 文件伸出 tail-200）、
+    ann_supp 合并后「同模板上一条」深度 up to 782 → 尾窗定义不了读集，全前缀是 0 漏的超集（文件也不大）。
+  - `hk_qfq_recent` → **per-code 尾窗 k=40**（5c41 多 asof 实测深度 max 36；be32 的 30 余量 0、149/249 asof 有漏）；`d624/ev` k=60 保持（全期 max 40）。
+  - **`sliding_only` 只对 `cache/val`、`cache/forecast`、`cache/fundamentals` 生效**（`snapshot_day.WINDOW_EVICTS_BENIGN`）；
+    其余组（d624、local_state、cache/fund）行数减少一律记 `deep_changed`。**对 extra / fund 组，deep_changed 是最可信的告警。**
+  - 想一步到位（按读集定义算行号集合）还留给 1-04 后视信号版本再评估（5c41 §3 实测重算 3.8s+3.3s）；现在的全前缀 = 读集超集（可能多报、不漏报）。
 
 ## 2. 段末读数（只在 READY 后、一次）
 
@@ -116,4 +122,5 @@ python3 -m unittest discover -s tests      # 不要 tests.test_x 形式（tests 
 python3 code/snapshot_day.py --all --verify-only
 ```
 
-2027-01-02 基线：172 tests OK（162 + fund_visible_diag 10）；冻结 `20270104-p1-riskgate.md` = `f8752bc7…`、`20270104-p2-ceiling-decomposition.md` = `ee8ff698…`。
+2027-01-02 基线：**182 tests OK**（172 + b823 第七次呼吸 5 + 5c41 extra_tail_margin 5）；冻结 `20270104-p1-riskgate.md` = `f8752bc7…`、`20270104-p2-ceiling-decomposition.md` = `ee8ff698…`。
+首日快照（1-04）建锚点预计 **~40s**（26.4s → +cache/fund 逐 symbol 可见行 ~7s + d624/ann 全前缀免尾窗哈希）；锚点 ~1.37MB。

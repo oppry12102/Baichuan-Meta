@@ -27,7 +27,8 @@ from datetime import datetime, timezone
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if LAB not in sys.path:
     sys.path.insert(0, LAB)
-from code.snapshot_day import extra_input_prefix, signal_input_prefix  # noqa: E402  单一口径
+from code.snapshot_day import (WINDOW_EVICTS_BENIGN, extra_input_prefix,  # noqa: E402  单一口径
+                               fund_visible_prefix, signal_input_prefix)
 DEFAULT_SNAP = os.path.join(LAB, "data", "snapshots")
 DEFAULT_SRC = "/data/share/stock-live"
 DEFAULT_OUT = os.path.join(LAB, "data", "diag")
@@ -378,6 +379,16 @@ def compare_bar_events(snap_dir, src, asof):
             "max_abs_rel_relevant": max((x["abs_rel"] or 0.0 for x in relevant), default=0.0)}
 
 
+def _trim_prefix(pre):
+    """前缀字典的紧凑版（去掉逐 symbol 明细 syms，只留摘要与 n_syms）→ 漂移账不膨胀。"""
+    if not isinstance(pre, dict):
+        return pre
+    out = {k: v for k, v in pre.items() if k != "syms"}
+    if "syms" in pre and isinstance(pre["syms"], dict):
+        out["n_syms"] = len(pre["syms"])
+    return out
+
+
 def compare_signal_inputs(snap_dir, src, asof):
     """信号输入的磁盘文件（cache/val、cache/forecast、cache/fund、cache/fundamentals）快照后是否被改写。
 
@@ -407,7 +418,7 @@ def compare_signal_inputs(snap_dir, src, asof):
     out = {"available": True, "anchor_created_at_utc": a.get("created_at_utc"),
            "not_covered": a.get("not_covered"), "dirs": {}, "prefix_changed": [],
            "tail_changed": [], "deep_changed": []}
-    n_file = n_pre = n_tail = n_slide = n_deep = n_missing = n_new = 0
+    n_file = n_pre = n_tail = n_slide = n_deep = n_missing = n_new = n_pre_nt = 0
     # 主组（cache/*）用 signal_input_prefix；补充组（d624 / local_state）用 extra_input_prefix，
     # 其余逻辑同构（整文件 sha 变了才去解析前缀，省时）。
     groups = [(rel, d, False) for rel, d in (a.get("dirs") or {}).items()]
@@ -415,7 +426,7 @@ def compare_signal_inputs(snap_dir, src, asof):
     for rel, d, is_extra in groups:
         base = d.get("root") if is_extra else os.path.join(src, rel)
         files = d.get("files") or {}
-        c = m = n = pc = tc = sc = dc = 0
+        c = m = n = pc = tc = sc = dc = nt = 0
         for name, want in sorted(files.items()):
             fp = os.path.join(base, name)
             if not os.path.isfile(fp):
@@ -427,12 +438,14 @@ def compare_signal_inputs(snap_dir, src, asof):
             wp = want.get("prefix")
             if isinstance(wp, dict):
                 got = extra_input_prefix(fp, rel, asof) if is_extra else signal_input_prefix(fp, rel, asof)
+                if got is None and (wp.get("kind") == "fund_visible_rows" or rel == "cache/fund"):
+                    got = fund_visible_prefix(fp, rel, asof)   # cache/fund：逐 symbol 可见行
                 if not got or got.get("sha256") != wp.get("sha256"):
                     pc += 1
                     if len(out["prefix_changed"]) < 40:
                         out["prefix_changed"].append({
                             "dir": rel, "file": name,
-                            "anchor_prefix": wp, "live_prefix": got})
+                            "anchor_prefix": _trim_prefix(wp), "live_prefix": _trim_prefix(got)})
                     wt = wp.get("tail")
                     if isinstance(wt, dict):
                         gt = (got or {}).get("tail") or {}
@@ -441,14 +454,18 @@ def compare_signal_inputs(snap_dir, src, asof):
                             if len(out["tail_changed"]) < 40:
                                 out["tail_changed"].append({
                                     "dir": rel, "file": name, "k": wt.get("k"),
+                                    "per_sym_k": wt.get("per_sym_k"),
                                     "keys": wt.get("keys"), "scope": wt.get("scope"),
                                     "anchor_tail": wt, "live_tail": gt})
                         else:
                             # 前缀变、尾窗没变：是「窗口滑动」还是「尾窗之下的历史被改」？
-                            # 滑动必然让 date<=asof 的行数**减少**（挤掉最老的行）；行数没减 → 不是滑动。
+                            # 只有 WINDOW_EVICTS_BENIGN（val 滚动窗 / forecast,fundamentals limit=12）才把
+                            # 「行数减少」读作良性滑动；其余组（d624、local_state）行数减少也可能是日期后移/改写
+                            # → 一律记 deep_changed（be32 §15.3：deep_changed 是 extra 组最可信的告警）。
                             ar = wp.get("n_rows")
                             lr = (got or {}).get("n_rows")
-                            if isinstance(ar, int) and isinstance(lr, int) and lr < ar:
+                            if rel in WINDOW_EVICTS_BENIGN and isinstance(ar, int) \
+                                    and isinstance(lr, int) and lr < ar:
                                 sc += 1
                             else:
                                 dc += 1
@@ -458,22 +475,36 @@ def compare_signal_inputs(snap_dir, src, asof):
                                         "anchor_n_rows": ar, "live_n_rows": lr,
                                         "anchor_prefix_sha": wp.get("sha256"),
                                         "live_prefix_sha": (got or {}).get("sha256")})
+                    else:
+                        # 锚点没有尾窗（d624/ann 改用全可见历史前缀；cache/fund 逐 symbol 可见行）：
+                        # 前缀变 = 信号看得见的行被改/删/补 → 记 deep_changed（no_tail=True）。
+                        dc += 1
+                        nt += 1
+                        if len(out["deep_changed"]) < 40:
+                            out["deep_changed"].append({
+                                "dir": rel, "file": name,
+                                "anchor_n_rows": wp.get("n_rows"), "live_n_rows": (got or {}).get("n_rows"),
+                                "anchor_prefix_sha": wp.get("sha256"),
+                                "live_prefix_sha": (got or {}).get("sha256"),
+                                "no_tail": True, "scope": wp.get("scope")})
         if os.path.isdir(base):
             n = len({x for x in os.listdir(base) if x.endswith(".json")} - set(files))
         out["dirs"][rel] = {"n_anchor": len(files), "n_file_changed": c,
                             "n_prefix_changed": pc, "n_tail_changed": tc,
                             "n_prefix_sliding_only": sc, "n_prefix_deep_changed": dc,
+                            "n_prefix_changed_no_tail": nt,
                             "n_missing_now": m, "n_new_since": n}
         n_file += c
         n_pre += pc
         n_tail += tc
         n_slide += sc
         n_deep += dc
+        n_pre_nt += nt
         n_missing += m
         n_new += n
     out.update({"n_file_changed": n_file, "n_prefix_changed": n_pre,
                 "n_tail_changed": n_tail, "n_prefix_sliding_only": n_slide,
-                "n_prefix_deep_changed": n_deep,
+                "n_prefix_deep_changed": n_deep, "n_prefix_changed_no_tail": n_pre_nt,
                 "n_missing_now": n_missing, "n_new_since": n_new})
     out["upstream_revision_ledger"] = read_upstream_revision_ledger(src)
     return out
@@ -572,16 +603,22 @@ def summarise(res):
     if si.get("available"):
         per = " ".join(f"{k}:前缀{v['n_prefix_changed']}/整文件{v['n_file_changed']}/{v['n_anchor']}"
                        for k, v in sorted(si["dirs"].items()))
+        nt_only = si.get('n_prefix_changed_no_tail', 0)
         lines.append(f"  signal_inputs（物证，不进 drift 判定）: 尾窗被改写 {si.get('n_tail_changed', 0)} 个"
                      f"（= 信号读集变了：行被改写，或读行被挤出窗口；会让已 settle 日改分）；点时前缀被改写 {si['n_prefix_changed']} 个"
-                     f"（其中 {si.get('n_prefix_sliding_only', 0)} 个仅窗口滑动、"
-                     f"{si.get('n_prefix_deep_changed', 0)} 个尾窗之下的历史被改）、"
+                     f"（其中 {si.get('n_prefix_sliding_only', 0)} 个仅窗口滑动（只对 val/forecast/fundamentals）、"
+                     f"{si.get('n_prefix_deep_changed', 0)} 个 deep_changed（尾窗之下的历史被改；"
+                     f"其中 {nt_only} 个来自无尾窗组 cache/fund、d624/ann、ann_supp：asof 可见行被改/删/补））、"
                      f"整文件变化 {si['n_file_changed']} 个（{per}），现缺 {si['n_missing_now']}，"
                      f"新增 {si['n_new_since']}")
         for x in (si.get("tail_changed") or [])[:5]:
             at, lt = x.get("anchor_tail") or {}, x.get("live_tail") or {}
-            kk = (x.get("k") if x.get("k") is not None
-                  else "+".join(str(t.get("k")) for t in (x.get("keys") or [])) + "(多键)")
+            if x.get("k") is not None:
+                kk = x.get("k")
+            elif x.get("per_sym_k"):
+                kk = f"{x.get('per_sym_k')}(每symbol)"
+            else:
+                kk = "+".join(str(t.get("k")) for t in (x.get("keys") or [])) + "(多键)"
             lines.append(f"    {x['dir']}/{x['file']}: 尾窗 k={kk} sha "
                          f"{str(at.get('sha256'))[:12]}→{str(lt.get('sha256'))[:12]} "
                          f"n {at.get('n_rows')}→{lt.get('n_rows')} "
@@ -593,13 +630,21 @@ def summarise(res):
                          " 该目录的 tail_changed 可能是滑出（看 n_rows 是否减少）而非改写；"
                          " sliding_only 才能读作无害")
         for x in (si.get("deep_changed") or [])[:5]:
-            lines.append(f"    {x['dir']}/{x['file']}: 尾窗未变但前缀变了、行数 "
-                         f"{x.get('anchor_n_rows')}→{x.get('live_n_rows')}（不是窗口滑动，"
-                         f"是尾窗之下的历史被改/补）")
+            if x.get("no_tail"):
+                lines.append(f"    {x['dir']}/{x['file']}: 无尾窗组，前缀（asof 可见行）变了、行数 "
+                             f"{x.get('anchor_n_rows')}→{x.get('live_n_rows')} "
+                             f"scope={x.get('scope')}（可见行被改/删/补）")
+            else:
+                lines.append(f"    {x['dir']}/{x['file']}: 尾窗未变但前缀变了、行数 "
+                             f"{x.get('anchor_n_rows')}→{x.get('live_n_rows')}（不是窗口滑动，"
+                             f"是尾窗之下的历史被改/补）")
         for x in si["prefix_changed"][:5]:
             ap_, lp_ = x["anchor_prefix"] or {}, x["live_prefix"] or {}
+            ns = ""
+            if "n_syms" in ap_ or "n_syms" in lp_:
+                ns = f" n_syms {ap_.get('n_syms')}→{lp_.get('n_syms')}"
             lines.append(f"    {x['dir']}/{x['file']}: 前缀 sha {str(ap_.get('sha256'))[:12]}→"
-                         f"{str(lp_.get('sha256'))[:12]} n_rows {ap_.get('n_rows')}→{lp_.get('n_rows')} "
+                         f"{str(lp_.get('sha256'))[:12]} n_rows {ap_.get('n_rows')}→{lp_.get('n_rows')}{ns} "
                          f"last_date {ap_.get('last_date')}→{lp_.get('last_date')}")
     else:
         lines.append("  signal_inputs: absent（旧快照无 signal_inputs_anchor.json，不比对）")

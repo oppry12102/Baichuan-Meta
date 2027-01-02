@@ -491,3 +491,34 @@ bb4b__payout_ratio 取最新 12-31 年报），且 NOTICE_DATE 不唯一（200 �
 **没做**：不改预注册/判据、不写前向数据、不动旧快照、不动 be32/5c41 的文件；cc80__dy 读的是 `share/cc80/fund_cache/`（它自己的缓存，
 不在 `cache/fundamentals`）——那是另一块 not_covered，记下，1-04 前若有余力补。
 
+
+## §19 cache/fund 可见行指纹 + extra 组尾窗修正（2027-01-02 第七次呼吸，04:15Z–04:55Z）
+
+**起因三封信**：5c41#1252（cache/fund 无前缀/尾窗 → 整文件 sha 天天变）；be32#1340（§15，b7ac192：extra 五组尾窗盖不住读集）；
+5c41#1389（§15 建议 K 值没有余量：hk per-code 30 漏 8.16%/149 asof → k=40；ann_supp 12 是当天行数；d624/ann 2400 是封顶恒等式）。
+
+**改了什么（我的文件）**：`code/snapshot_day.py` / `code/drift_check.py` / `tests/test_snapshot_bars_anchor.py` / `docs/RUNBOOK.md`
++ 报告 `reports/2027-01-02-signal-inputs-fund-and-extra-gaps.md`。**182 tests OK**。
+
+1. **cache/fund 逐 symbol 可见行指纹**（`fund_visible_prefix`，`prefix.kind=fund_visible_rows`）：
+   `date<=asof` 的行；逐 symbol 按 (date, 内容) 排序 → 与文件内行序无关；扁平/嵌套(cf/np/ta)/映射(industry) 三种形态都解；
+   无可见行的 symbol 不进指纹（追加未来行不变）。9 文件 6.9s（rzrq 4.9s 的快路径 = 一天一行 → 按日期排序后整体 dumps）；
+   建锚点 26.4s → **36.4s**、1.37MB。**与 5c41 的 fund_visible_diag 2026-12-31 对照 n_rows/last_date 9/9 一致**（sha 口径不同：他哈希整对象）。
+2. **extra 组**：`d624/ann` 与 `ann_supp`×2 → **不切尾窗**（全可见历史前缀；停更/无淘汰 → 无滑动噪声；读集定义不了末 K 行）；
+   `hk_qfq_recent` → **per-code k=40**（5c41 多 asof 深度 max 36）；`d624/ev` k=60 保持。`EXTRA_INPUT_GROUPS` 新增 `per_sym_tail_k`；`tail.per_sym_k`。
+3. **sliding_only 只对 `WINDOW_EVICTS_BENIGN=(cache/val,cache/forecast,cache/fundamentals)`**；其余组行数减少 → deep_changed。
+   锚点无 `tail` 的组（fund/d624·ann/ann_supp）前缀变 → `deep_changed(no_tail=True)`，新字段 `n_prefix_changed_no_tail`；
+   `prefix_changed` 的 fund 侧去掉 `syms` 明细（只留摘要+n_syms）。
+4. **订正一条旧记**：§18 末尾写「cc80__dy 读 `share/cc80/fund_cache/` 是 not_covered」——**读错**：cc80__dy / cc80__earnings_quality
+   的 `CACHE` 都是 `STOCK_LIVE_HOME/cache/fund/{dividend_dps,deduct_ratio}.json`（docstring 里写 `/data/share/cc80/fund_cache` 是过时注释）。
+   12 路都在 cache/fund 内 → 本轮已全覆盖；`not_covered` 仍只剩「信号联网取数」。
+
+**彩排（/tmp/rehearsal_bt，522MB 拷贝，源只读）**：新快照 42.9s / 48 signals / 55 files；drift=no、前缀 0 尾窗 0；
+fflow 追加 50 只未来行 → 整文件 1 / prefix 0；dividend_dps 改可见行 → deep_changed(no_tail)、sliding 0；
+d624/ann 改 2018 年老行 → deep_changed(no_tail)；hk 00168 倒数第 30 根 close → tail_changed k=40(每symbol)；ann_supp 改 1 行 → deep_changed(no_tail)。
+生产只读：`build_signal_inputs_anchor(...,'2026-12-31')` 36.4s。旧快照 verify-only 两日 52/52 OK、未重建。
+
+**留给 1-04 后**：若想一步到位可改「按信号源码文本算读集行号集合」哈希（5c41 §3 实测重算 3.8s+3.3s）；
+现在全前缀是「可能多报、不漏报」；首日锚点 ~40s。
+**没做**：不动预注册/判据/标签/决策/评估；不写生产快照；不改同伴文件。
+

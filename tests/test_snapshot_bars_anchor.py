@@ -150,12 +150,16 @@ class BarsAnchorTests(unittest.TestCase):
         pre = ex["d624/ann"]["files"]["sh600000.json"]["prefix"]
         self.assertEqual(pre["n_rows"], 2)  # 只算 date<=asof（未来那条不进）
         self.assertEqual(pre["last_date"], self.asof)
-        self.assertEqual(pre["tail"]["k"], 200)
+        # 2027-01-02 第七次呼吸（be32 §15）：d624/ann 的读集不是「末 K 行」（382/510 文件伸出 tail-200）
+        # → 不切尾窗，改用全可见历史前缀作指纹
+        self.assertNotIn("tail", pre)
         evpre = ex["d624/ev"]["files"]["sh600000.json"]["prefix"]
         self.assertEqual(evpre["n_rows"], 2)
         self.assertEqual(ex["d624/ev"]["files"]["sh600000.json"]["prefix"]["tail"]["k"], 60)
         lspre = ex["signals/4741__evt_first/local_state"]["files"]["ann_supp.json"]["prefix"]
         self.assertEqual(lspre["n_rows"], 1)  # 2027-01-05 > asof 不算
+        # ann_supp 逐日累积、无淘汰 → 不切尾窗（per-symbol k=12 余量 0，5c41 实测）；全可见前缀即读集超集
+        self.assertNotIn("tail", lspre)
         # 缺目录 → available=False（不猜）
         self.assertFalse(ex["d624/ev"]["available"] is False and False)
         self.assertTrue(a["not_covered"])  # 只剩「信号联网取数」
@@ -322,6 +326,165 @@ class BarsAnchorTests(unittest.TestCase):
         b2 = extra_input_prefix(str(p), "d624/ann", self.asof)
         self.assertNotEqual(b0["sha256"], b2["sha256"])
         self.assertIsNone(extra_input_prefix(str(p), "no/such/group", self.asof))
+
+    # ---- 2027-01-02 第七次呼吸：cache/fund 可见行（5c41#1252）+ extra 组 per-symbol 尾窗（be32 §15）----
+    def test_fund_visible_prefix_per_symbol_and_order_free(self):
+        """cache/fund 逐 symbol「asof 可见行」指纹：追加 date>asof 不变；追改 date<=asof 变；纯重排不变。"""
+        from code.snapshot_day import fund_visible_prefix
+        p = self.src / "cache" / "fund" / "div.json"
+        _w(p, {"sh600000": [["2026-12-25", 0.5], ["2026-12-31", 0.7]],
+               "sh600004": [["2026-06-30", 0.3]]})
+        b0 = fund_visible_prefix(str(p), "cache/fund", self.asof)
+        self.assertEqual(b0["n_rows"], 3)          # 12-31 那行 date<=asof（前缀口径 <=；信号自己用 <）
+        self.assertEqual(b0["n_syms"], 2)
+        self.assertEqual(b0["last_date"], "2026-12-31")
+        self.assertEqual(b0["kind"], "fund_visible_rows")
+        self.assertNotIn("tail", b0)
+        # 追加 asof 之后的行 → 可见行不变
+        _w(p, {"sh600000": [["2026-12-25", 0.5], ["2026-12-31", 0.7]], "sh600004": [["2026-06-30", 0.3]],
+               "sh600004x": [], "sh600010": [["2027-01-05", 1.0]]})
+        b1 = fund_visible_prefix(str(p), "cache/fund", self.asof)
+        self.assertEqual(b0["sha256"], b1["sha256"])
+        # 纯重排（同 symbol 内行顺序换）→ 不变
+        _w(p, {"sh600000": [["2026-12-31", 0.7], ["2026-12-25", 0.5]], "sh600004": [["2026-06-30", 0.3]]})
+        self.assertEqual(b0["sha256"], fund_visible_prefix(str(p), "cache/fund", self.asof)["sha256"])
+        # 追改可见行 → 变
+        _w(p, {"sh600000": [["2026-12-25", 0.5], ["2026-12-31", 0.9]], "sh600004": [["2026-06-30", 0.3]]})
+        b2 = fund_visible_prefix(str(p), "cache/fund", self.asof)
+        self.assertNotEqual(b0["sha256"], b2["sha256"])
+        self.assertNotEqual(b0["syms"]["sh600000"][0], b2["syms"]["sh600000"][0])
+        self.assertEqual(b0["syms"]["sh600004"], b2["syms"]["sh600004"])
+        # 非该目录 → None（不猜）
+        self.assertIsNone(fund_visible_prefix(str(p), "cache/val", self.asof))
+
+    def test_fund_visible_prefix_handles_nested_and_mapping_files(self):
+        """嵌套（{generated, part:{sym: rows}}，如 cashflow_bs 的 cf/np/ta + ind 字符串映射）与映射表（industry）。"""
+        from code.snapshot_day import fund_visible_prefix
+        p = self.src / "cache" / "fund" / "cf.json"
+        _w(p, {"generated": "2027-01-02", "cf": {"sh600000": [["2026-10-30", "2026-09-30", 1.0]]},
+               "np": {"sh600000": [["2026-10-30", "2026-09-30", 2.0]]},
+               "ind": {"sh600000": "金融"}})
+        a = fund_visible_prefix(str(p), "cache/fund", self.asof)
+        self.assertEqual(a["n_rows"], 2)
+        self.assertIn("cf.sh600000", a["syms"])
+        self.assertIn("ind.sh600000", a["syms"])
+        self.assertEqual(a["syms"]["ind.sh600000"][1], 0)
+        # 只改 generated → 不变
+        _w(p, {"generated": "2027-02-02", "cf": {"sh600000": [["2026-10-30", "2026-09-30", 1.0]]},
+               "np": {"sh600000": [["2026-10-30", "2026-09-30", 2.0]]},
+               "ind": {"sh600000": "金融"}})
+        self.assertEqual(a["sha256"], fund_visible_prefix(str(p), "cache/fund", self.asof)["sha256"])
+        # 改字符串映射（行业名）→ 变
+        _w(p, {"generated": "2027-01-02", "cf": {"sh600000": [["2026-10-30", "2026-09-30", 1.0]]},
+               "np": {"sh600000": [["2026-10-30", "2026-09-30", 2.0]]},
+               "ind": {"sh600000": "制造"}})
+        self.assertNotEqual(a["sha256"], fund_visible_prefix(str(p), "cache/fund", self.asof)["sha256"])
+
+    def test_ann_supp_prefix_only_covers_readset(self):
+        """ann_supp（200 只同文件、逐日累积）: 不切尾窗 → 全可见前缀。任何可见行被改都变；追加未来行不变。"""
+        from code.snapshot_day import extra_input_prefix
+        p = self.src / "signals" / "4741__evt_first" / "local_state" / "ann_supp.json"
+        p.parent.mkdir(parents=True)
+        rows = {}
+        for i in range(40):
+            sym = f"sh60{i:04d}"
+            rows[sym] = [["2026-12-%02d" % (d % 28 + 1), f"公告{i}-{d}"] for d in range(13)]  # 每只 13 行
+        _w(p, rows)
+        pre = extra_input_prefix(str(p), "signals/4741__evt_first/local_state", self.asof)
+        self.assertNotIn("tail", pre)
+        self.assertEqual(pre["n_rows"], 40 * 13)
+        # 改某只股票倒数第 3 行（在 per-symbol k=12 尾窗内、但扁平末 60 行外）→ 前缀必须变
+        rows2 = {k: [list(r) for r in v] for k, v in rows.items()}
+        rows2["sh600000"][-3][1] = "改过的标题"
+        _w(p, rows2)
+        pre2 = extra_input_prefix(str(p), "signals/4741__evt_first/local_state", self.asof)
+        self.assertNotEqual(pre["sha256"], pre2["sha256"])
+        # 追加 asof 之后的公告 → 前缀不变
+        rows3 = {k: [list(r) for r in v] for k, v in rows.items()}
+        rows3["sh600000"].append(["2027-01-05", "未来公告"])
+        _w(p, rows3)
+        pre3 = extra_input_prefix(str(p), "signals/4741__evt_first/local_state", self.asof)
+        self.assertEqual(pre["sha256"], pre3["sha256"])
+
+    def test_extra_hk_per_code_tail(self):
+        """hk_qfq_recent（122 只同文件、每天重写）: 每 code 末 40 根（5c41 多 asof 深度 max 36）→ 读集都在尾窗里。"""
+        from code.snapshot_day import extra_input_prefix
+        p = self.src / "signals" / "e62e__ah_premium_chg" / "local_state" / "hk_qfq_recent.json"
+        p.parent.mkdir(parents=True)
+        obj = {}
+        for c in range(30):
+            code = f"000{c:02d}"
+            obj[code] = {"dates": ["2026-01-%02d" % d for d in range(1, 32)]
+                                  + ["2026-02-%02d" % d for d in range(1, 21)],
+                         "closes": [float(d) for d in range(1, 52)]}
+        _w(p, obj)
+        pre = extra_input_prefix(str(p), "signals/e62e__ah_premium_chg/local_state", self.asof)
+        self.assertEqual(pre["tail"]["per_sym_k"], 40)
+        self.assertEqual(pre["tail"]["n_syms"], 30)
+        self.assertEqual(pre["tail"]["n_rows"], 30 * 40)
+
+    def test_drift_check_reports_fund_visible_and_d624_prefix_changes(self):
+        """drift_check：cache/fund 可见行变 → deep_changed(no_tail)（不称 sliding）；d624/ann 前缀变 → 同；
+        sliding_only 只给 WINDOW_EVICTS_BENIGN（val/forecast/fundamentals）。"""
+        import hashlib as _h
+        from code import drift_check as dc_
+        from code.snapshot_day import extra_input_prefix, fund_visible_prefix, signal_input_prefix
+        # minimal src needed by drift_check: runs + state files
+        snaps = self.root / "snaps_drift"
+        (snaps / self.asof).mkdir(parents=True)
+        _w(self.src / "state" / "runs" / self.asof / "aa__x.json", {"sid": "aa__x", "scores": {"sh600000": 1.0}})
+        _w(snaps / self.asof / "runs" / "aa__x.json", {"sid": "aa__x", "scores": {"sh600000": 1.0}})
+        # fund file
+        fp = self.src / "cache" / "fund" / "div.json"
+        _w(fp, {"sh600000": [["2026-12-25", 0.5]]})
+        # d624/ann file
+        ap = self.root / "d624" / "ann" / "sh600000.json"
+        ap.parent.mkdir(parents=True)
+        ap.write_text(json.dumps([{"date": "2026-12-01", "title": "旧"}]))
+        # val file (benign sliding dir)
+        vp = self.src / "cache" / "val" / "sh600000.json"
+        vrows = [{"date": "2025-%02d-%02d" % (m, d), "pe_ttm": 1.0}
+                 for m in range(1, 8) for d in range(1, 21)] + [{"date": self.asof, "pe_ttm": 2.0}]
+        _w(vp, {"rows": vrows})
+        anchor = {"asof": self.asof, "created_at_utc": "x", "not_covered": [],
+                  "dirs": {
+                      "cache/fund": {"available": True, "files": {"div.json": {
+                          "sha256": _h.sha256(fp.read_bytes()).hexdigest(),
+                          "prefix": fund_visible_prefix(str(fp), "cache/fund", self.asof)}}},
+                      "cache/val": {"available": True, "files": {"sh600000.json": {
+                          "sha256": _h.sha256(vp.read_bytes()).hexdigest(),
+                          "prefix": signal_input_prefix(str(vp), "cache/val", self.asof)}}}},
+                  "extra": {"d624/ann": {"available": True, "root": str(ap.parent),
+                                          "files": {"sh600000.json": {
+                                              "sha256": _h.sha256(ap.read_bytes()).hexdigest(),
+                                              "prefix": extra_input_prefix(str(ap), "d624/ann", self.asof)}}}}}
+        _w(snaps / self.asof / "signal_inputs_anchor.json", anchor)
+        r0 = dc_.compare_signal_inputs(str(snaps / self.asof), str(self.src), self.asof)
+        self.assertEqual((r0["n_prefix_changed"], r0["n_prefix_deep_changed"]), (0, 0))
+        # 1) cache/fund 追改可见行（date<=asof）→ deep_changed + no_tail
+        _w(fp, {"sh600000": [["2026-12-25", 0.9]]})
+        r1 = dc_.compare_signal_inputs(str(snaps / self.asof), str(self.src), self.asof)
+        self.assertEqual(r1["n_prefix_changed"], 1)
+        self.assertEqual(r1["n_prefix_deep_changed"], 1)
+        self.assertEqual(r1["n_prefix_sliding_only"], 0)
+        self.assertEqual(r1["n_prefix_changed_no_tail"], 1)
+        self.assertTrue(r1["deep_changed"][0]["no_tail"])
+        self.assertEqual(r1["deep_changed"][0]["dir"], "cache/fund")
+        # 2) d624/ann 追改旧公告（不在任何尾窗）→ deep_changed + no_tail（现在 full prefix 抓得住）
+        _w(fp, {"sh600000": [["2026-12-25", 0.5]]})
+        ap.write_text(json.dumps([{"date": "2026-12-01", "title": "旧-改"}]))
+        r2 = dc_.compare_signal_inputs(str(snaps / self.asof), str(self.src), self.asof)
+        self.assertEqual(r2["n_prefix_deep_changed"], 1)
+        self.assertEqual(r2["deep_changed"][0]["dir"], "d624/ann")
+        self.assertTrue(r2["deep_changed"][0]["no_tail"])
+        # 3) 行数减少但在 cache/val（WINDOW_EVICTS_BENIGN）→ sliding_only 仍生效
+        ap.write_text(json.dumps([{"date": "2026-12-01", "title": "旧"}]))   # 先把 d624/ann 还原
+        _w(vp, {"rows": vrows[1:]})   # 挤掉最老一行（在 132 行尾窗之外）
+        r3 = dc_.compare_signal_inputs(str(snaps / self.asof), str(self.src), self.asof)
+        self.assertEqual(r3["n_prefix_sliding_only"], 1)
+        self.assertEqual(r3["n_prefix_deep_changed"], 0)
+        # 4) summarise 里能看到 no_tail 那行
+        self.assertIn("no_tail", json.dumps(r2["deep_changed"], ensure_ascii=False))
 
     def test_existing_snapshot_is_not_rebuilt_or_overwritten(self):
         d = self._build()
